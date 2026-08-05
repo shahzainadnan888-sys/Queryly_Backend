@@ -16,15 +16,19 @@ from app.api.v1.routes import (
     admin,
     auth,
     chat,
+    company,
     dashboard,
     favorites,
     health,
     location,
+    properties,
     root,
     search,
+    support,
     system,
     users,
     version,
+    visits,
 )
 from app.core.dependencies import AIRateLimitDep
 
@@ -41,6 +45,14 @@ api_router.include_router(search.router, dependencies=[AIRateLimitDep])
 api_router.include_router(location.router, dependencies=[AIRateLimitDep])
 
 api_router.include_router(favorites.router)
+
+# The real-estate module reads its own catalogue and writes its own records —
+# no upstream call is made, so these are not counted against the AI allowance.
+api_router.include_router(properties.router)
+api_router.include_router(visits.router)
+api_router.include_router(support.router)
+api_router.include_router(company.router)
+
 api_router.include_router(dashboard.router)
 api_router.include_router(admin.router)
 api_router.include_router(system.router)

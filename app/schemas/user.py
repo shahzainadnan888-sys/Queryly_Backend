@@ -29,7 +29,6 @@ from app.common.enums import Theme, UserRole
 from app.core.constants import DEFAULT_ACCENT_COLOR, DEFAULT_LANGUAGE, DEFAULT_TIMEZONE
 from app.schemas.common import BaseSchema, EntitySchema
 from app.schemas.fields import (
-    AccentColor,
     Bio,
     City,
     CountryCode,

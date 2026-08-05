@@ -635,6 +635,13 @@ PROPERTY_WEIGHT_KEYWORDS: Final[float] = 0.15
 #: listing just over it is worth showing rather than silently dropping.
 BUDGET_TOLERANCE: Final[float] = 0.10
 
+#: Budget above which an unstated intent is read as buying rather than renting.
+#: A sale price and a monthly rent are different units, so ranking both against
+#: one budget makes the budget signal meaningless — a 130,000/month flat would
+#: score full marks against a 40,000,000 purchase budget. No rent in these
+#: cities reaches a million a month, so the split is unambiguous.
+RENT_BUDGET_CEILING: Final[int] = 1_000_000
+
 #: Number of recommendations returned when the caller names no limit.
 DEFAULT_RECOMMENDATION_LIMIT: Final[int] = 5
 MAX_RECOMMENDATION_LIMIT: Final[int] = 25

@@ -17,10 +17,10 @@ from pathlib import Path
 # the import path when this file is executed directly.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.core.config import settings  # noqa: E402
-from app.core.database import close_database, db_manager, init_database  # noqa: E402
-from app.core.logging import setup_logging  # noqa: E402
-from app.core.redis import close_redis, init_redis, redis_manager  # noqa: E402
+from app.core.config import settings
+from app.core.database import close_database, db_manager, init_database
+from app.core.logging import setup_logging
+from app.core.redis import close_redis, init_redis, redis_manager
 
 _OK = "OK"
 _FAIL = "FAIL"
@@ -40,7 +40,7 @@ async def _probe(name: str, connect, manager) -> bool:  # type: ignore[no-untype
     try:
         await connect()
         report = await manager.health()
-    except Exception as exc:  # noqa: BLE001 - diagnostics must report, not crash
+    except Exception as exc:
         print(f"[{_FAIL}] {name}: {type(exc).__name__}: {exc}")
         return False
 

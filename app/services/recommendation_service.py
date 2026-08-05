@@ -26,6 +26,7 @@ from app.core.constants import (
     PROPERTY_WEIGHT_KEYWORDS,
     PROPERTY_WEIGHT_LOCATION,
     PROPERTY_WEIGHT_ROOMS,
+    RENT_BUDGET_CEILING,
 )
 from app.models.property import Property
 from app.repositories.property_repository import PropertyRepository
@@ -117,10 +118,12 @@ class RecommendationService(BaseService):
             where scoring cannot rescue the answer.
         """
         capped = max(1, min(limit, MAX_RECOMMENDATION_LIMIT))
+        listing_type = preferences.listing_type or self._infer_listing_type(preferences.budget)
+
         candidates = await self.properties.candidates_for_recommendation(
             limit=_CANDIDATE_POOL,
             city=preferences.city,
-            listing_type=preferences.listing_type,
+            listing_type=listing_type,
             property_types=preferences.property_types or None,
             max_price=preferences.budget,
             min_bedrooms=preferences.bedrooms,
@@ -132,7 +135,7 @@ class RecommendationService(BaseService):
             candidates = await self.properties.candidates_for_recommendation(
                 limit=_CANDIDATE_POOL,
                 city=preferences.city,
-                listing_type=preferences.listing_type,
+                listing_type=listing_type,
             )
         if not candidates:
             return []
@@ -140,6 +143,29 @@ class RecommendationService(BaseService):
         scored = [self._score(listing, preferences) for listing in candidates]
         scored.sort(key=lambda item: item.score, reverse=True)
         return scored[:capped]
+
+    @staticmethod
+    def _infer_listing_type(budget: Decimal | None) -> ListingType | None:
+        """Guess whether a budget describes a purchase or a monthly rent.
+
+        A sale price and a rent are different units, so ranking both against
+        one budget makes the budget signal meaningless — a flat at 130,000 a
+        month would score full marks against a 40,000,000 purchase budget and
+        outrank every house the customer could actually buy.
+
+        Splitting on magnitude is unambiguous in these cities: no rent reaches
+        a million a month, and nothing sells for less.
+
+        Args:
+            budget: What the customer said they could spend, if anything.
+
+        Returns:
+            The inferred listing type, or ``None`` when no budget was given and
+            there is nothing to infer from.
+        """
+        if budget is None:
+            return None
+        return ListingType.RENT if budget < RENT_BUDGET_CEILING else ListingType.SALE
 
     # ------------------------------------------------------------------
     # Scoring

@@ -7,7 +7,7 @@ and trivially overridable in tests.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
 from fastapi import Depends, Header, Query, Request
@@ -15,6 +15,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.enums import UserRole
 from app.core.config import Settings, get_settings
 from app.core.constants import (
     BEARER_PREFIX,
@@ -38,14 +39,33 @@ from app.core.redis import get_redis
 from app.core.storage import FileStorage, get_storage
 from app.core.tokens import TokenPayload
 from app.models.user import User
+from app.repositories.auth_token_repository import (
+    PasswordResetRepository,
+    RefreshTokenRepository,
+    VerificationRepository,
+)
 from app.repositories.base import BaseRepository
 from app.repositories.business_search_repository import BusinessSearchRepository
 from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.favorite_repository import FavoriteRepository
 from app.repositories.location_cache_repository import LocationCacheRepository
 from app.repositories.message_repository import MessageRepository
+from app.repositories.notification_repository import NotificationRepository
+from app.repositories.platform_repository import (
+    ActivityRepository,
+    AIUsageRepository,
+    GeneratedImageRepository,
+    UserSettingsRepository,
+)
+from app.repositories.property_repository import PropertyRepository
 from app.repositories.search_history_repository import SearchHistoryRepository
+from app.repositories.support_repository import (
+    ComplaintRepository,
+    RefundRepository,
+    SupportTicketRepository,
+)
 from app.repositories.user_repository import UserRepository
+from app.repositories.visit_repository import VisitRepository
 from app.schemas.pagination import PaginationParams, SortOrder
 from app.services.admin_service import AdminService
 from app.services.auth_service import AuthService
@@ -58,6 +78,7 @@ from app.services.favorite_service import FavoriteService
 from app.services.geocoding_service import GeocodingService, ReverseGeocodingService
 from app.services.groq_service import GroqService, get_groq_service
 from app.services.health_service import HealthService
+from app.services.knowledge_service import CompanyService, FaqService
 from app.services.location_cache_service import LocationCacheService
 from app.services.location_service import LocationService
 from app.services.message_service import MessageService
@@ -67,14 +88,23 @@ from app.services.nominatim_service import NominatimService, get_nominatim_servi
 from app.services.overpass_service import OverpassService, get_overpass_service
 from app.services.place_intent_service import PlaceIntentService
 from app.services.prompts import SystemPromptBuilder, get_prompt_builder
+from app.services.property_service import PropertyService
+from app.services.recommendation_service import RecommendationService
 from app.services.request_queue_service import RequestQueueService
 from app.services.search_cache_service import SearchCacheService
 from app.services.search_decision_service import SearchDecisionService
 from app.services.search_ranking_service import SearchRankingService
 from app.services.search_service import SearchService
+from app.services.support_orchestrator import CustomerSupportOrchestrator
+from app.services.support_service import (
+    ComplaintService,
+    RefundService,
+    SupportTicketService,
+)
 from app.services.tavily_service import TavilyService, get_tavily_service
 from app.services.token_service import TokenService
 from app.services.user_service import UserService
+from app.services.visit_service import VisitService
 
 # ----------------------------------------------------------------------
 # Infrastructure
@@ -265,6 +295,63 @@ LocationCacheRepositoryDep = Annotated[
     LocationCacheRepository, Depends(get_location_cache_repository)
 ]
 """Request-scoped geocoding cache repository."""
+
+get_property_repository = repository_provider(PropertyRepository)
+get_visit_repository = repository_provider(VisitRepository)
+get_ticket_repository = repository_provider(SupportTicketRepository)
+get_complaint_repository = repository_provider(ComplaintRepository)
+get_refund_repository = repository_provider(RefundRepository)
+get_notification_repository = repository_provider(NotificationRepository)
+get_activity_repository = repository_provider(ActivityRepository)
+get_generated_image_repository = repository_provider(GeneratedImageRepository)
+get_user_settings_repository = repository_provider(UserSettingsRepository)
+get_ai_usage_repository = repository_provider(AIUsageRepository)
+get_refresh_token_repository = repository_provider(RefreshTokenRepository)
+get_password_reset_repository = repository_provider(PasswordResetRepository)
+get_verification_repository = repository_provider(VerificationRepository)
+
+PropertyRepositoryDep = Annotated[PropertyRepository, Depends(get_property_repository)]
+"""Request-scoped property repository."""
+
+VisitRepositoryDep = Annotated[VisitRepository, Depends(get_visit_repository)]
+"""Request-scoped viewing repository."""
+
+TicketRepositoryDep = Annotated[SupportTicketRepository, Depends(get_ticket_repository)]
+"""Request-scoped support-ticket repository."""
+
+ComplaintRepositoryDep = Annotated[ComplaintRepository, Depends(get_complaint_repository)]
+"""Request-scoped complaint repository."""
+
+RefundRepositoryDep = Annotated[RefundRepository, Depends(get_refund_repository)]
+"""Request-scoped refund repository."""
+
+NotificationRepositoryDep = Annotated[NotificationRepository, Depends(get_notification_repository)]
+"""Request-scoped notification repository."""
+
+ActivityRepositoryDep = Annotated[ActivityRepository, Depends(get_activity_repository)]
+"""Request-scoped activity repository."""
+
+GeneratedImageRepositoryDep = Annotated[
+    GeneratedImageRepository, Depends(get_generated_image_repository)
+]
+"""Request-scoped generated-image repository."""
+
+UserSettingsRepositoryDep = Annotated[UserSettingsRepository, Depends(get_user_settings_repository)]
+"""Request-scoped user-settings repository."""
+
+AIUsageRepositoryDep = Annotated[AIUsageRepository, Depends(get_ai_usage_repository)]
+"""Request-scoped AI usage repository."""
+
+RefreshTokenRepositoryDep = Annotated[RefreshTokenRepository, Depends(get_refresh_token_repository)]
+"""Request-scoped refresh-token repository."""
+
+PasswordResetRepositoryDep = Annotated[
+    PasswordResetRepository, Depends(get_password_reset_repository)
+]
+"""Request-scoped password-reset repository."""
+
+VerificationRepositoryDep = Annotated[VerificationRepository, Depends(get_verification_repository)]
+"""Request-scoped email-verification repository."""
 
 
 # ----------------------------------------------------------------------
@@ -725,6 +812,112 @@ SearchServiceDep = Annotated[SearchService, Depends(get_search_service)]
 """The web-search pipeline."""
 
 
+# ----------------------------------------------------------------------
+# Real estate and customer support
+# ----------------------------------------------------------------------
+def get_property_service(properties: PropertyRepositoryDep, config: SettingsDep) -> PropertyService:
+    """Build the catalogue service for the current request."""
+    return PropertyService(properties, config=config)
+
+
+PropertyServiceDep = Annotated[PropertyService, Depends(get_property_service)]
+"""Reads over the property catalogue."""
+
+
+def get_recommendation_service(
+    properties: PropertyRepositoryDep, config: SettingsDep
+) -> RecommendationService:
+    """Build the recommendation ranker for the current request."""
+    return RecommendationService(properties, config=config)
+
+
+RecommendationServiceDep = Annotated[RecommendationService, Depends(get_recommendation_service)]
+"""Ranks listings against a customer's stated preferences."""
+
+
+def get_visit_service(
+    visits: VisitRepositoryDep, properties: PropertyRepositoryDep, config: SettingsDep
+) -> VisitService:
+    """Build the viewing service for the current request."""
+    return VisitService(visits, properties, config=config)
+
+
+VisitServiceDep = Annotated[VisitService, Depends(get_visit_service)]
+"""Books, moves and cancels property viewings."""
+
+
+def get_ticket_service(tickets: TicketRepositoryDep, config: SettingsDep) -> SupportTicketService:
+    """Build the support-ticket service for the current request."""
+    return SupportTicketService(tickets, config=config)
+
+
+TicketServiceDep = Annotated[SupportTicketService, Depends(get_ticket_service)]
+"""Raises, reads and escalates support tickets."""
+
+
+def get_complaint_service(
+    complaints: ComplaintRepositoryDep, tickets: TicketServiceDep, config: SettingsDep
+) -> ComplaintService:
+    """Build the complaint service for the current request."""
+    return ComplaintService(complaints, tickets, config=config)
+
+
+ComplaintServiceDep = Annotated[ComplaintService, Depends(get_complaint_service)]
+"""Records complaints against the service."""
+
+
+def get_refund_service(
+    refunds: RefundRepositoryDep, tickets: TicketServiceDep, config: SettingsDep
+) -> RefundService:
+    """Build the refund service for the current request."""
+    return RefundService(refunds, tickets, config=config)
+
+
+RefundServiceDep = Annotated[RefundService, Depends(get_refund_service)]
+"""Opens and decides refund requests."""
+
+
+def get_faq_service(config: SettingsDep) -> FaqService:
+    """Build the answered-questions service."""
+    return FaqService(config=config)
+
+
+FaqServiceDep = Annotated[FaqService, Depends(get_faq_service)]
+"""Reads over the answered-questions library."""
+
+
+def get_company_service(config: SettingsDep) -> CompanyService:
+    """Build the company-profile service."""
+    return CompanyService(config=config)
+
+
+CompanyServiceDep = Annotated[CompanyService, Depends(get_company_service)]
+"""Reads over the company profile."""
+
+
+def get_support_orchestrator(
+    faqs: FaqServiceDep,
+    company: CompanyServiceDep,
+    recommendations: RecommendationServiceDep,
+    tickets: TicketRepositoryDep,
+    groq: GroqServiceDep,
+    config: SettingsDep,
+) -> CustomerSupportOrchestrator:
+    """Build the support orchestrator for the current request."""
+    return CustomerSupportOrchestrator(
+        faqs=faqs,
+        company=company,
+        recommendations=recommendations,
+        tickets=tickets,
+        groq=groq,
+        config=config,
+    )
+
+
+SupportOrchestratorDep = Annotated[CustomerSupportOrchestrator, Depends(get_support_orchestrator)]
+"""Classifies a support message and gathers the context its intent needs."""
+
+
 async def get_access_token_payload(
     credentials: BearerCredentialsDep, tokens: TokenServiceDep
 ) -> TokenPayload:
@@ -818,6 +1011,45 @@ async def get_current_superuser(user: ActiveUserDep) -> User:
 
 SuperuserDep = Annotated[User, Depends(get_current_superuser)]
 """The authenticated account, guaranteed to be an active superuser."""
+
+
+def require_roles(*roles: UserRole) -> Callable[[User], Awaitable[User]]:
+    """Return a dependency admitting only the named roles.
+
+    Built as a factory rather than one dependency per role so a new role, or a
+    route that admits two, costs a call rather than a new function. An
+    administrator is admitted everywhere without being listed: a permission
+    system where the top role has to be repeated on every route eventually
+    misses one.
+
+    Args:
+        *roles: Roles allowed through.
+
+    Returns:
+        A dependency yielding the account when its role is admitted.
+
+    Raises:
+        ValueError: If called with no roles, which would admit nobody and is
+            certainly a mistake at the call site.
+    """
+    if not roles:
+        raise ValueError("require_roles needs at least one role.")
+
+    admitted = frozenset(roles) | {UserRole.ADMIN}
+
+    async def dependency(user: ActiveUserDep) -> User:
+        """Admit the account when it holds one of the required roles."""
+        if user.role not in admitted:
+            wanted = ", ".join(sorted(role.value for role in roles))
+            raise ForbiddenError(f"This action requires one of these roles: {wanted}.")
+        return user
+
+    dependency.__name__ = f"require_{'_or_'.join(sorted(role.value for role in roles))}"
+    return dependency
+
+
+StaffDep = Annotated[User, Depends(require_roles(UserRole.SUPPORT_AGENT))]
+"""The authenticated account, guaranteed to be a support agent or administrator."""
 
 
 async def get_optional_current_user(

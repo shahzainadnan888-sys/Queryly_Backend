@@ -399,7 +399,8 @@ class NotificationType(StrEnum):
     REFUND_APPROVED = "refund_approved"
     REFUND_REJECTED = "refund_rejected"
     ACCOUNT_UPDATED = "account_updated"
-    PASSWORD_CHANGED = "password_changed"
+    # Event names, not credentials.
+    PASSWORD_CHANGED = "password_changed"  # noqa: S105
     AVATAR_UPDATED = "avatar_updated"
     THEME_CHANGED = "theme_changed"
     ACCENT_CHANGED = "accent_changed"
@@ -428,7 +429,8 @@ class ActivityType(StrEnum):
     REFUND = "refund"
     PROFILE_UPDATED = "profile_updated"
     AVATAR_CHANGED = "avatar_changed"
-    PASSWORD_CHANGED = "password_changed"
+    # Event names, not credentials.
+    PASSWORD_CHANGED = "password_changed"  # noqa: S105
     THEME_CHANGED = "theme_changed"
     ACCENT_CHANGED = "accent_changed"
     ONBOARDING_COMPLETED = "onboarding_completed"

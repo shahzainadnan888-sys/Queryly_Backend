@@ -36,8 +36,8 @@ from app.models.user_settings import UserSettings
 from app.models.visit import PropertyVisit
 
 __all__ = [
-    "Activity",
     "AIUsage",
+    "Activity",
     "Base",
     "BusinessSearch",
     "CacheEntryMixin",
