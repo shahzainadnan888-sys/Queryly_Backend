@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import Table
 from sqlalchemy.orm import class_mapper
 
+from app.common.enums import UserRole
 from app.models import (
     Base,
     BusinessSearch,
@@ -91,7 +92,14 @@ class TestUserModel:
         columns = User.__table__.columns
         assert columns["is_active"].default.arg is True
         assert columns["is_verified"].default.arg is False
-        assert columns["is_superuser"].default.arg is False
+        assert columns["onboarding_completed"].default.arg is False
+        assert columns["role"].default.arg is UserRole.USER
+
+    def test_privilege_is_a_role_not_a_column(self) -> None:
+        # ``is_superuser`` is derived from ``role`` so the two cannot disagree.
+        # Storing both would let a migration or a stray write desynchronise them.
+        assert "is_superuser" not in User.__table__.columns
+        assert "role" in User.__table__.columns
 
     def test_check_constraints(self) -> None:
         assert {"ck_users_email_format", "ck_users_username_length"} <= constraint_names(

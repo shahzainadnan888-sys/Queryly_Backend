@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import Field, SecretStr, model_validator
 
+from app.common.enums import UserRole
 from app.schemas.common import BaseSchema
 from app.schemas.fields import Email, FullName, Password, Username
 
@@ -96,7 +97,13 @@ class CurrentUserResponse(BaseSchema):
     full_name: str | None = Field(default=None, description="Optional display name.")
     is_active: bool = Field(description="Whether the account may be used.")
     is_verified: bool = Field(description="Whether the email address has been confirmed.")
-    is_superuser: bool = Field(description="Whether the account holds platform-wide privileges.")
+    role: UserRole = Field(description="Authorisation role of the account.")
+    is_superuser: bool = Field(
+        description="Whether the account holds platform-wide privileges. Derived from `role`."
+    )
+    onboarding_completed: bool = Field(
+        description="Whether the first-run onboarding flow has been finished."
+    )
     last_login: datetime | None = Field(
         default=None, description="Time of the most recent successful sign-in, in UTC."
     )

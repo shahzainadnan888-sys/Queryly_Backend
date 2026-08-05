@@ -25,9 +25,11 @@ from uuid import UUID
 
 from pydantic import Field, model_validator
 
-from app.core.constants import DEFAULT_LANGUAGE, DEFAULT_TIMEZONE
+from app.common.enums import Theme, UserRole
+from app.core.constants import DEFAULT_ACCENT_COLOR, DEFAULT_LANGUAGE, DEFAULT_TIMEZONE
 from app.schemas.common import BaseSchema, EntitySchema
 from app.schemas.fields import (
+    AccentColor,
     Bio,
     City,
     CountryCode,
@@ -64,9 +66,7 @@ class UserCreateInternal(UserBase):
     is_verified: bool = Field(
         default=False, description="Whether the email address has been confirmed."
     )
-    is_superuser: bool = Field(
-        default=False, description="Whether the account holds platform-wide privileges."
-    )
+    role: UserRole = Field(default=UserRole.USER, description="Authorisation role of the account.")
 
 
 class ProfileFields(BaseSchema):
@@ -131,7 +131,7 @@ class UserUpdate(BaseSchema):
     language: LanguageTag | None = None
     is_active: bool | None = None
     is_verified: bool | None = None
-    is_superuser: bool | None = None
+    role: UserRole | None = None
 
 
 class UserUpdateInternal(UserUpdate):
@@ -206,9 +206,19 @@ class UserResponse(EntitySchema):
     city: str | None = Field(default=None, description="City of residence.")
     timezone: str = Field(default=DEFAULT_TIMEZONE, description="IANA timezone name.")
     language: str = Field(default=DEFAULT_LANGUAGE, description="Preferred language tag.")
+    theme: Theme = Field(default=Theme.SYSTEM, description="Selected colour scheme.")
+    accent_color: str = Field(
+        default=DEFAULT_ACCENT_COLOR, description="Selected interface accent colour."
+    )
     is_active: bool = Field(description="Whether the account may be used.")
     is_verified: bool = Field(description="Whether the email address has been confirmed.")
-    is_superuser: bool = Field(description="Whether the account holds platform-wide privileges.")
+    role: UserRole = Field(default=UserRole.USER, description="Authorisation role of the account.")
+    is_superuser: bool = Field(
+        description="Whether the account holds platform-wide privileges. Derived from `role`."
+    )
+    onboarding_completed: bool = Field(
+        default=False, description="Whether the first-run onboarding flow has been finished."
+    )
     last_login: datetime | None = Field(
         default=None, description="Most recent successful sign-in, in UTC."
     )
@@ -225,10 +235,18 @@ class AccountInfoResponse(BaseSchema):
     username: Username
     is_active: bool = Field(description="Whether the account may be used.")
     is_verified: bool = Field(description="Whether the email address has been confirmed.")
-    is_superuser: bool = Field(description="Whether the account holds platform-wide privileges.")
+    role: UserRole = Field(description="Authorisation role of the account.")
+    is_superuser: bool = Field(
+        description="Whether the account holds platform-wide privileges. Derived from `role`."
+    )
     is_deleted: bool = Field(description="Whether the account has been closed.")
+    onboarding_completed: bool = Field(
+        description="Whether the first-run onboarding flow has been finished."
+    )
     timezone: str = Field(description="IANA timezone name.")
     language: str = Field(description="Preferred language tag.")
+    theme: Theme = Field(description="Selected colour scheme.")
+    accent_color: str = Field(description="Selected interface accent colour.")
     has_profile_picture: bool = Field(description="Whether a profile picture is set.")
     last_login: datetime | None = Field(
         default=None, description="Most recent successful sign-in, in UTC."
@@ -295,9 +313,13 @@ def with_picture_url(user: Any, url: str | None) -> dict[str, Any]:
         "city": user.city,
         "timezone": user.timezone,
         "language": user.language,
+        "theme": user.theme,
+        "accent_color": user.accent_color,
         "is_active": user.is_active,
         "is_verified": user.is_verified,
+        "role": user.role,
         "is_superuser": user.is_superuser,
+        "onboarding_completed": user.onboarding_completed,
         "last_login": user.last_login,
         "deleted_at": user.deleted_at,
         "created_at": user.created_at,

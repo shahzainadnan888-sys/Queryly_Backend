@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import EmailStr, Field
 
+from app.common.enums import UserRole
 from app.schemas.common import BaseSchema
 
 
@@ -20,7 +21,10 @@ class AdminUserDetail(BaseSchema):
     display_name: str = Field(description="Best available human-readable name.")
     is_active: bool = Field(description="Whether the account may be used.")
     is_verified: bool = Field(description="Whether the address was confirmed.")
-    is_superuser: bool = Field(description="Whether the account holds platform privileges.")
+    role: UserRole = Field(description="Authorisation role of the account.")
+    is_superuser: bool = Field(
+        description="Whether the account holds platform privileges. Derived from `role`."
+    )
     is_deleted: bool = Field(description="Whether the account has been closed.")
     last_login: datetime | None = Field(default=None, description="Last successful sign-in, UTC.")
     created_at: datetime = Field(description="When the account was created, in UTC.")

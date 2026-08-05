@@ -11,6 +11,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from app.common.enums import UserRole
 from app.core.config import Settings
 from app.core.constants import AVATAR_FOLDER, CacheNamespace, CacheScope
 from app.core.exceptions import (
@@ -110,10 +111,14 @@ class UserService(BaseService):
                 "username": user.username,
                 "is_active": user.is_active,
                 "is_verified": user.is_verified,
+                "role": user.role,
                 "is_superuser": user.is_superuser,
                 "is_deleted": user.is_deleted,
+                "onboarding_completed": user.onboarding_completed,
                 "timezone": user.timezone,
                 "language": user.language,
+                "theme": user.theme,
+                "accent_color": user.accent_color,
                 "has_profile_picture": user.profile_picture is not None,
                 "last_login": user.last_login,
                 "created_at": user.created_at,
@@ -356,7 +361,7 @@ class UserService(BaseService):
         term: str | None = None,
         is_active: bool | None = None,
         is_verified: bool | None = None,
-        is_superuser: bool | None = None,
+        role: UserRole | None = None,
         include_deleted: bool = False,
     ) -> Page[User]:
         """Return a page of accounts matching a term and the given filters.
@@ -367,7 +372,7 @@ class UserService(BaseService):
                 name columns.
             is_active: Restrict to active or inactive accounts.
             is_verified: Restrict to verified or unverified accounts.
-            is_superuser: Restrict to superusers or regular accounts.
+            role: Restrict to accounts holding this authorisation role.
             include_deleted: Whether closed accounts are included.
 
         Returns:
@@ -376,7 +381,7 @@ class UserService(BaseService):
         filters = self.users.status_filters(
             is_active=is_active,
             is_verified=is_verified,
-            is_superuser=is_superuser,
+            role=role,
             include_deleted=include_deleted,
         )
         return await self.users.search_users(params, term=term, filters=filters)

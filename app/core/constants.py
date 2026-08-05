@@ -118,6 +118,20 @@ WWW_AUTHENTICATE_BEARER: Final[str] = 'Bearer realm="queryly"'
 REVOKED_TOKEN_NAMESPACE: Final[str] = "auth:revoked"  # noqa: S105
 RESET_TOKEN_NAMESPACE: Final[str] = "auth:reset"  # noqa: S105
 
+#: Length of the opaque, single-use tokens mailed for a password reset or an
+#: email verification, in bytes of entropy before URL-safe encoding.
+OPAQUE_TOKEN_BYTES: Final[int] = 32
+#: Column width holding the SHA-256 digest of an opaque or refresh token. The
+#: raw token is never stored, so this is always a fixed-width hex digest.
+TOKEN_HASH_LENGTH: Final[int] = 64
+#: How long a mailed password-reset link stays usable.
+PASSWORD_RESET_TTL_MINUTES: Final[int] = 30
+#: How long an email-verification link stays usable.
+EMAIL_VERIFICATION_TTL_HOURS: Final[int] = 48
+#: Column width holding a recorded ``User-Agent``. Real ones rarely exceed 256
+#: characters; anything longer is truncated rather than rejected.
+USER_AGENT_MAX_LENGTH: Final[int] = 400
+
 #: Minimum number of distinct character classes a password must contain.
 PASSWORD_REQUIRED_CLASSES: Final[int] = 4
 #: Argon2id parameters — OWASP's second recommended configuration.
@@ -151,6 +165,34 @@ IMAGE_SNIFF_BYTES: Final[int] = 16
 UPLOAD_CHUNK_SIZE: Final[int] = 64 * 1024
 #: Storage folder holding profile pictures.
 AVATAR_FOLDER: Final[str] = "avatars"
+
+# ----------------------------------------------------------------------
+# Appearance and preferences
+# ----------------------------------------------------------------------
+#: Column width of a stored theme or accent identifier.
+THEME_MAX_LENGTH: Final[int] = 20
+ACCENT_COLOR_MAX_LENGTH: Final[int] = 20
+#: Accent applied when a user has expressed no preference.
+DEFAULT_ACCENT_COLOR: Final[str] = "indigo"
+#: Accents the interface ships with. Stored as a plain string rather than a
+#: database enum so that adding a colour is a deployment, not a migration.
+SUPPORTED_ACCENT_COLORS: Final[tuple[str, ...]] = (
+    "indigo",
+    "violet",
+    "blue",
+    "cyan",
+    "emerald",
+    "amber",
+    "orange",
+    "rose",
+    "slate",
+)
+#: Languages the interface is translated into.
+SUPPORTED_LANGUAGES: Final[tuple[str, ...]] = ("en", "ur", "ar", "fr", "es")
+#: Bounds applied to the saved default search radius, in metres.
+MIN_SEARCH_RADIUS_METERS: Final[int] = 100
+MAX_SEARCH_RADIUS_METERS: Final[int] = 50_000
+DEFAULT_SEARCH_RADIUS_METERS: Final[int] = 5_000
 
 # ----------------------------------------------------------------------
 # Maps and places
@@ -263,6 +305,12 @@ SSE_EVENT_ERROR: Final[str] = "error"
 #: Sentinel a client may watch for to know the stream is finished.
 SSE_DONE_SENTINEL: Final[str] = "[DONE]"
 SSE_MEDIA_TYPE: Final[str] = "text/event-stream"
+
+#: Estimated cost is stored as ``NUMERIC(12, 6)``: six decimal places resolve a
+#: single cheap completion, which fractions of a cent otherwise round away to
+#: zero across millions of rows.
+COST_PRECISION: Final[int] = 12
+COST_SCALE: Final[int] = 6
 
 #: Average characters per token, used only when the provider reports no usage.
 CHARS_PER_TOKEN: Final[float] = 4.0
@@ -516,6 +564,127 @@ class ErrorCode(StrEnum):
     MAINTENANCE_FAILED = "maintenance_failed"
 
 
+# ----------------------------------------------------------------------
+# Real estate
+# ----------------------------------------------------------------------
+PROPERTY_TITLE_MAX_LENGTH: Final[int] = 255
+PROPERTY_AREA_MAX_LENGTH: Final[int] = 120
+OWNER_NAME_MAX_LENGTH: Final[int] = 120
+PHONE_MAX_LENGTH: Final[int] = 32
+CURRENCY_CODE_LENGTH: Final[int] = 3
+#: Currency used when a listing names none. The first market is Pakistan.
+DEFAULT_CURRENCY: Final[str] = "PKR"
+
+#: Money is stored as ``NUMERIC(14, 2)``: fourteen digits covers a price in
+#: rupees well past any plausible listing, and binary floats are never used for
+#: an amount someone will be invoiced for.
+MONEY_PRECISION: Final[int] = 14
+MONEY_SCALE: Final[int] = 2
+
+#: Bounds a listing is validated against, guarding against a misplaced digit.
+MAX_BEDROOMS: Final[int] = 50
+MAX_BATHROOMS: Final[int] = 50
+MAX_PARKING_SPACES: Final[int] = 100
+MAX_PROPERTY_AREA_SQFT: Final[int] = 10_000_000
+
+#: How far ahead a viewing may be booked, and the notice required.
+VISIT_MIN_LEAD_HOURS: Final[int] = 2
+VISIT_MAX_ADVANCE_DAYS: Final[int] = 90
+
+#: Prefix and width of a generated support-ticket reference, e.g. ``QRY-8F3A21``.
+TICKET_NUMBER_PREFIX: Final[str] = "QRY"
+TICKET_NUMBER_HEX_BYTES: Final[int] = 3
+TICKET_NUMBER_MAX_LENGTH: Final[int] = 32
+#: Attempts made to find an unused ticket reference before giving up. Each try
+#: draws fresh entropy, so a second collision is already vanishingly unlikely.
+TICKET_NUMBER_MAX_ATTEMPTS: Final[int] = 5
+
+TICKET_SUBJECT_MAX_LENGTH: Final[int] = 255
+#: Longest free-text body accepted on a ticket, complaint or refund reason.
+SUPPORT_TEXT_MAX_LENGTH: Final[int] = 5_000
+
+#: Mocked waiting time quoted when a conversation is escalated to a human.
+ESCALATION_WAIT_MINUTES: Final[int] = 15
+
+#: Weights blending the property ranking signals; they sum to 1.
+PROPERTY_WEIGHT_BUDGET: Final[float] = 0.40
+PROPERTY_WEIGHT_LOCATION: Final[float] = 0.25
+PROPERTY_WEIGHT_ROOMS: Final[float] = 0.20
+PROPERTY_WEIGHT_KEYWORDS: Final[float] = 0.15
+
+#: How far above a stated budget a listing may sit and still be recommended.
+#: A buyer quoting a round number is usually describing an approximation, so a
+#: listing just over it is worth showing rather than silently dropping.
+BUDGET_TOLERANCE: Final[float] = 0.10
+
+#: Number of recommendations returned when the caller names no limit.
+DEFAULT_RECOMMENDATION_LIMIT: Final[int] = 5
+MAX_RECOMMENDATION_LIMIT: Final[int] = 25
+
+# ----------------------------------------------------------------------
+# Notifications and activity
+# ----------------------------------------------------------------------
+NOTIFICATION_TITLE_MAX_LENGTH: Final[int] = 255
+NOTIFICATION_MESSAGE_MAX_LENGTH: Final[int] = 2_000
+NOTIFICATION_ICON_MAX_LENGTH: Final[int] = 64
+ACTION_URL_MAX_LENGTH: Final[int] = 500
+ACTIVITY_TITLE_MAX_LENGTH: Final[int] = 255
+ACTIVITY_DESCRIPTION_MAX_LENGTH: Final[int] = 1_000
+
+#: Redis namespace holding the cached unread-notification counter.
+NOTIFICATION_COUNT_NAMESPACE: Final[str] = "notify:unread"
+#: How long that counter is trusted before it is recomputed.
+NOTIFICATION_COUNT_TTL_SECONDS: Final[int] = 300
+#: Entries returned by the "recent activity" endpoint.
+RECENT_ACTIVITY_LIMIT: Final[int] = 20
+
+# ----------------------------------------------------------------------
+# Uploads and image generation
+# ----------------------------------------------------------------------
+#: Storage folders, one per kind of upload.
+ATTACHMENT_FOLDER: Final[str] = "attachments"
+GENERATED_IMAGE_FOLDER: Final[str] = "generated-images"
+TEMPORARY_FOLDER: Final[str] = "temporary"
+
+#: Image formats accepted as a chat attachment. Wider than the avatar set: an
+#: avatar is re-encoded and displayed in a fixed frame, an attachment is not.
+ALLOWED_ATTACHMENT_IMAGE_TYPES: Final[dict[str, str]] = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+}
+
+#: Document formats accepted as a chat attachment.
+ALLOWED_DOCUMENT_TYPES: Final[dict[str, str]] = {
+    "application/pdf": ".pdf",
+    "text/plain": ".txt",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+}
+
+#: Leading bytes identifying each accepted document format. As with images, the
+#: declared content type is never trusted.
+DOCUMENT_MAGIC_NUMBERS: Final[tuple[tuple[bytes, str], ...]] = (
+    (b"%PDF-", "application/pdf"),
+    (
+        b"PK\x03\x04",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ),
+)
+
+#: Longest filename retained from an upload before it is truncated.
+FILENAME_MAX_LENGTH: Final[int] = 255
+#: Age at which an abandoned file in ``temporary/`` is swept away.
+TEMPORARY_FILE_TTL_HOURS: Final[int] = 24
+
+#: Bounds accepted for a generated image, in pixels.
+MIN_IMAGE_DIMENSION: Final[int] = 128
+MAX_IMAGE_DIMENSION: Final[int] = 2_048
+DEFAULT_IMAGE_DIMENSION: Final[int] = 1_024
+#: Longest prompt accepted by the image endpoints.
+IMAGE_PROMPT_MAX_LENGTH: Final[int] = 2_000
+
+
 class Tags(StrEnum):
     """OpenAPI tags used to group the documented routes."""
 
@@ -530,6 +699,15 @@ class Tags(StrEnum):
     LOCATION = "Maps & Places"
     FAVORITES = "Favourites"
     DASHBOARD = "Dashboard"
+    PROPERTIES = "Properties"
+    VISITS = "Property Visits"
+    SUPPORT = "Customer Support"
+    COMPANY = "Company"
+    NOTIFICATIONS = "Notifications"
+    ACTIVITY = "Activity"
+    UPLOADS = "Uploads"
+    IMAGES = "Image Generation"
+    SETTINGS = "Settings"
     OPERATIONS = "Operations"
 
 
@@ -605,6 +783,66 @@ OPENAPI_TAGS: Final[list[dict[str, str]]] = [
             "One request answering what the signed-in user has been doing: "
             "chat and search activity, saved items, model usage and a recent "
             "activity feed."
+        ),
+    },
+    {
+        "name": Tags.PROPERTIES.value,
+        "description": (
+            "The property catalogue: browsing, filtered search and "
+            "budget-aware recommendations across the cities Queryly covers."
+        ),
+    },
+    {
+        "name": Tags.VISITS.value,
+        "description": (
+            "Scheduling, rescheduling and cancelling a viewing. A property "
+            "holds one open visit per user at a time, so a double booking is "
+            "rejected rather than silently duplicated."
+        ),
+    },
+    {
+        "name": Tags.SUPPORT.value,
+        "description": (
+            "Customer support: tickets, complaints, refund requests, "
+            "escalation to a human agent, and the answered-questions library "
+            "the assistant draws on."
+        ),
+    },
+    {
+        "name": Tags.COMPANY.value,
+        "description": "Company profile, offices, working hours and services.",
+    },
+    {
+        "name": Tags.NOTIFICATIONS.value,
+        "description": (
+            "The signed-in user's notification feed: unread counts, marking "
+            "read and removing entries."
+        ),
+    },
+    {
+        "name": Tags.ACTIVITY.value,
+        "description": "An audit timeline of the actions taken on an account.",
+    },
+    {
+        "name": Tags.UPLOADS.value,
+        "description": (
+            "Local file storage for avatars and chat attachments. Every upload "
+            "is validated by its bytes, not by the content type the client "
+            "claims."
+        ),
+    },
+    {
+        "name": Tags.IMAGES.value,
+        "description": (
+            "AI image generation behind a provider abstraction, with the "
+            "prompt, parameters and result recorded per user."
+        ),
+    },
+    {
+        "name": Tags.SETTINGS.value,
+        "description": (
+            "Interface and behaviour preferences, plus the safe subset of the "
+            "deployment configuration a frontend needs at boot."
         ),
     },
     {

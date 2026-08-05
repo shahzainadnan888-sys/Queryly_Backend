@@ -20,6 +20,7 @@ from pydantic import (
 )
 
 from app.core.constants import (
+    ACCENT_COLOR_MAX_LENGTH,
     ADDRESS_MAX_LENGTH,
     BIO_MAX_LENGTH,
     BUSINESS_QUERY_MAX_LENGTH,
@@ -40,6 +41,7 @@ from app.core.constants import (
     PASSWORD_MIN_LENGTH,
     PROVIDER_MAX_LENGTH,
     SEARCH_QUERY_MAX_LENGTH,
+    SUPPORTED_ACCENT_COLORS,
     TIMEZONE_MAX_LENGTH,
     USERNAME_MAX_LENGTH,
     USERNAME_MIN_LENGTH,
@@ -199,6 +201,34 @@ LanguageTag = Annotated[
 """A BCP 47 language tag."""
 
 
+def _known_accent(value: str) -> str:
+    """Reject an accent the interface does not ship a palette for.
+
+    Args:
+        value: Accent identifier supplied by the caller.
+
+    Returns:
+        The accent, unchanged.
+
+    Raises:
+        ValueError: If the accent is not one of the supported palettes.
+    """
+    if value not in SUPPORTED_ACCENT_COLORS:
+        supported = ", ".join(SUPPORTED_ACCENT_COLORS)
+        raise ValueError(f"unsupported accent colour; choose one of: {supported}")
+    return value
+
+
+AccentColor = Annotated[
+    str,
+    BeforeValidator(lambda value: value.strip().lower() if isinstance(value, str) else value),
+    AfterValidator(_known_accent),
+    StringConstraints(min_length=1, max_length=ACCENT_COLOR_MAX_LENGTH),
+    Field(description="Interface accent colour, e.g. `indigo`."),
+]
+"""One of the accent palettes the interface ships with."""
+
+
 # ----------------------------------------------------------------------
 # Text
 # ----------------------------------------------------------------------
@@ -318,6 +348,7 @@ __all__ = [
     "PASSWORD_MIN_LENGTH",
     "PROVIDER_MAX_LENGTH",
     "USERNAME_PATTERN",
+    "AccentColor",
     "Address",
     "Bio",
     "BusinessQuery",

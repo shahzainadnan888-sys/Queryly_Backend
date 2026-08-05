@@ -14,6 +14,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    Text,
 )
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -26,6 +27,7 @@ from app.core.constants import (
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
+    from app.models.ai_usage import AIUsage
     from app.models.message import Message
     from app.models.user import User
 
@@ -55,6 +57,16 @@ class Conversation(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         nullable=True,
         default=None,
         doc="Model that produced the most recent assistant reply.",
+    )
+    system_prompt: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+        default=None,
+        doc=(
+            "Instructions prepended to every completion in this thread. "
+            "``NULL`` follows the deployment default, so changing that default "
+            "reaches existing threads rather than freezing a copy into each."
+        ),
     )
     prompt_tokens: Mapped[int] = mapped_column(
         Integer,
@@ -110,6 +122,13 @@ class Conversation(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         cascade="all, delete-orphan",
         passive_deletes=True,
         order_by="Message.created_at",
+        lazy="raise",
+    )
+    # No cascade: the usage ledger outlives the thread it was spent on, and the
+    # foreign key detaches the rows (``ON DELETE SET NULL``) instead.
+    ai_usage: Mapped[list[AIUsage]] = relationship(
+        back_populates="conversation",
+        passive_deletes=True,
         lazy="raise",
     )
 

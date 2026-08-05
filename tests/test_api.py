@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from httpx import AsyncClient
 
 from app.core.config import Settings
-from app.core.constants import PROCESS_TIME_HEADER, REQUEST_ID_HEADER
+from app.core.constants import PROCESS_TIME_HEADER, REQUEST_ID_HEADER, Tags
 from app.core.dependencies import PaginationDep
 from tests.conftest import assert_envelope
 
@@ -127,17 +127,6 @@ async def test_openapi_schema_is_served(app: FastAPI, client: AsyncClient) -> No
     assert response.status_code == 200
     schema = response.json()
     assert schema["info"]["title"] == app.state.settings.APP_NAME
-    assert {tag["name"] for tag in schema["tags"]} == {
-        "System",
-        "Health",
-        "Meta",
-        "Authentication",
-        "Users",
-        "Administration",
-        "AI Chat",
-        "Web Search",
-        "Maps & Places",
-        "Operations",
-        "Favourites",
-        "Dashboard",
-    }
+    # Compared against the enum rather than a hand-written list: a tag added to
+    # one and not the other is exactly the drift this assertion exists to catch.
+    assert {tag["name"] for tag in schema["tags"]} == {tag.value for tag in Tags}

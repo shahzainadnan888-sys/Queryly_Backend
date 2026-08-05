@@ -9,6 +9,7 @@ from typing import Any, ClassVar
 
 from sqlalchemy import func, select
 
+from app.common.enums import UserRole
 from app.models.user import User
 from app.repositories.base import BaseRepository, Filters
 from app.schemas.pagination import Page, PaginationParams
@@ -35,16 +36,22 @@ class UserRepository(BaseRepository[User]):
         "updated_at",
         "email",
         "username",
+        "role",
         "last_login",
         "deleted_at",
     }
+    # ``is_superuser`` is deliberately absent: it is a hybrid derived from
+    # ``role``, and the filter machinery only resolves mapped columns, so
+    # accepting it here would silently drop the condition and widen the result
+    # set. Callers filter on ``role`` instead and get an error if they do not.
     filterable_fields: ClassVar[set[str] | None] = {
         "id",
         "email",
         "username",
+        "role",
+        "onboarding_completed",
         "is_active",
         "is_verified",
-        "is_superuser",
         "country",
         "city",
         "language",
@@ -169,8 +176,8 @@ class UserRepository(BaseRepository[User]):
         """Apply profile changes, ignoring anything outside the editable set.
 
         Filtering here — rather than trusting the caller — means a request body
-        can never reach ``is_superuser`` or ``hashed_password`` however the
-        payload is shaped.
+        can never reach ``role`` or ``hashed_password`` however the payload is
+        shaped.
 
         Args:
             user: Account to update.
@@ -285,7 +292,7 @@ class UserRepository(BaseRepository[User]):
         *,
         is_active: bool | None = None,
         is_verified: bool | None = None,
-        is_superuser: bool | None = None,
+        role: UserRole | None = None,
         include_deleted: bool = False,
     ) -> dict[str, Any]:
         """Return the equality filters describing an account-status query.
@@ -297,7 +304,7 @@ class UserRepository(BaseRepository[User]):
         Args:
             is_active: Keep only active or inactive accounts.
             is_verified: Keep only verified or unverified accounts.
-            is_superuser: Keep only administrators or ordinary users.
+            role: Keep only accounts holding this authorisation role.
             include_deleted: Whether closed accounts are included. They are
                 excluded by default: a closed account is not what a caller
                 listing accounts is usually looking for.
@@ -310,11 +317,49 @@ class UserRepository(BaseRepository[User]):
             filters["is_active"] = is_active
         if is_verified is not None:
             filters["is_verified"] = is_verified
-        if is_superuser is not None:
-            filters["is_superuser"] = is_superuser
+        if role is not None:
+            filters["role"] = role
         if not include_deleted:
             filters["deleted_at"] = None
         return filters
+
+    async def count_by_role(self, role: UserRole, *, active_only: bool = True) -> int:
+        """Return how many accounts hold ``role``.
+
+        Args:
+            role: Role to count.
+            active_only: Whether to exclude deactivated accounts.
+
+        Returns:
+            The number of matching accounts.
+        """
+        filters: dict[str, Any] = {"role": role}
+        if active_only:
+            filters["is_active"] = True
+        return await self.count(filters=filters)
+
+    async def set_role(self, user: User, role: UserRole) -> User:
+        """Assign an authorisation role to an account.
+
+        Args:
+            user: Account to modify.
+            role: Role to grant.
+
+        Returns:
+            The updated user.
+        """
+        return await self.update(user, role=role)
+
+    async def complete_onboarding(self, user: User) -> User:
+        """Mark the first-run onboarding flow as finished.
+
+        Args:
+            user: Account to update.
+
+        Returns:
+            The updated user.
+        """
+        return await self.update(user, onboarding_completed=True)
 
     async def search_users(
         self,

@@ -13,6 +13,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, File, Path, Query, UploadFile, status
 
+from app.common.enums import UserRole
 from app.core.constants import ALLOWED_IMAGE_TYPES, UPLOAD_CHUNK_SIZE, Tags
 from app.core.dependencies import (
     ActiveUserDep,
@@ -76,7 +77,7 @@ async def search_users(
     ] = None,
     is_active: Annotated[bool | None, Query(description="Filter by active state.")] = None,
     is_verified: Annotated[bool | None, Query(description="Filter by verified state.")] = None,
-    is_superuser: Annotated[bool | None, Query(description="Filter by privilege.")] = None,
+    role: Annotated[UserRole | None, Query(description="Filter by authorisation role.")] = None,
     include_deleted: Annotated[bool, Query(description="Include closed accounts.")] = False,
 ) -> APIResponse[list[UserResponse]]:
     """Return a page of accounts matching the query."""
@@ -85,7 +86,7 @@ async def search_users(
         term=q,
         is_active=is_active,
         is_verified=is_verified,
-        is_superuser=is_superuser,
+        role=role,
         include_deleted=include_deleted,
     )
     return paginated_response(

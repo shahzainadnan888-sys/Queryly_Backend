@@ -18,6 +18,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from app.common.enums import UserRole
 from app.core.config import Settings
 from app.core.constants import ComponentName
 from app.core.database import db_manager
@@ -87,7 +88,7 @@ class AdminService(BaseService):
         term: str | None = None,
         is_active: bool | None = None,
         is_verified: bool | None = None,
-        is_superuser: bool | None = None,
+        role: UserRole | None = None,
         include_deleted: bool = False,
     ) -> Page[User]:
         """Return a page of accounts, filtered as asked.
@@ -97,7 +98,7 @@ class AdminService(BaseService):
             term: Free-text term matched against email, username and name.
             is_active: Keep only active or inactive accounts.
             is_verified: Keep only verified or unverified accounts.
-            is_superuser: Keep only administrators or ordinary users.
+            role: Keep only accounts holding this authorisation role.
             include_deleted: Whether closed accounts are included.
 
         Returns:
@@ -106,7 +107,7 @@ class AdminService(BaseService):
         filters = self.users.status_filters(
             is_active=is_active,
             is_verified=is_verified,
-            is_superuser=is_superuser,
+            role=role,
             include_deleted=include_deleted,
         )
         return await self.users.search_users(params, term=term, filters=filters)
@@ -145,6 +146,7 @@ class AdminService(BaseService):
             display_name=user.display_name,
             is_active=user.is_active,
             is_verified=user.is_verified,
+            role=user.role,
             is_superuser=user.is_superuser,
             is_deleted=user.is_deleted,
             last_login=user.last_login,
@@ -306,7 +308,7 @@ class AdminService(BaseService):
 
     async def _superuser_count(self) -> int:
         """Return how many live administrator accounts exist."""
-        return await self.users.count(filters={"is_superuser": True, "is_active": True})
+        return await self.users.count_by_role(UserRole.ADMIN)
 
     async def _invalidate(self, user_id: uuid.UUID) -> None:
         """Drop everything cached for an account after moderating it."""

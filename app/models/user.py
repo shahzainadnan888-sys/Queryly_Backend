@@ -6,13 +6,18 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Index, String
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Index, String, case
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.sql.elements import ColumnElement
 
+from app.common.enums import Theme, UserRole
 from app.core.constants import (
+    ACCENT_COLOR_MAX_LENGTH,
     BIO_MAX_LENGTH,
     CITY_MAX_LENGTH,
     COUNTRY_MAX_LENGTH,
+    DEFAULT_ACCENT_COLOR,
     DEFAULT_LANGUAGE,
     DEFAULT_TIMEZONE,
     EMAIL_MAX_LENGTH,
@@ -26,13 +31,25 @@ from app.core.constants import (
     USERNAME_MIN_LENGTH,
 )
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
-from app.models.mixins import COORDINATE_TYPE
+from app.models.mixins import COORDINATE_TYPE, enum_column
 from app.utils.datetime_utils import utc_now
 
 if TYPE_CHECKING:
+    from app.models.activity import Activity
+    from app.models.ai_usage import AIUsage
+    from app.models.auth_token import (
+        EmailVerificationToken,
+        PasswordResetToken,
+        RefreshToken,
+    )
     from app.models.conversation import Conversation
     from app.models.favorite import Favorite
+    from app.models.generated_image import GeneratedImage
+    from app.models.notification import Notification
     from app.models.search_history import SearchHistory
+    from app.models.support import Complaint, RefundRequest, SupportTicket
+    from app.models.user_settings import UserSettings
+    from app.models.visit import PropertyVisit
 
 
 class User(Base, UUIDPrimaryKeyMixin, TimestampMixin):
@@ -122,12 +139,34 @@ class User(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         server_default="false",
         doc="Whether the email address has been confirmed.",
     )
-    is_superuser: Mapped[bool] = mapped_column(
+    role: Mapped[UserRole] = mapped_column(
+        enum_column(UserRole, "user_role"),
+        nullable=False,
+        default=UserRole.USER,
+        server_default=UserRole.USER.value,
+        index=True,
+        doc="Authorisation role; the single source of truth for privileges.",
+    )
+    onboarding_completed: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,
         default=False,
         server_default="false",
-        doc="Whether the account holds platform-wide privileges.",
+        doc="Whether the account has finished the first-run onboarding flow.",
+    )
+    theme: Mapped[Theme] = mapped_column(
+        enum_column(Theme, "ui_theme"),
+        nullable=False,
+        default=Theme.SYSTEM,
+        server_default=Theme.SYSTEM.value,
+        doc="Colour scheme selected for the interface.",
+    )
+    accent_color: Mapped[str] = mapped_column(
+        String(ACCENT_COLOR_MAX_LENGTH),
+        nullable=False,
+        default=DEFAULT_ACCENT_COLOR,
+        server_default=DEFAULT_ACCENT_COLOR,
+        doc="Accent colour selected for the interface.",
     )
     last_login: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
@@ -173,7 +212,80 @@ class User(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         passive_deletes=True,
         lazy="raise",
     )
+    ai_usage: Mapped[list[AIUsage]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        lazy="raise",
+    )
     favorites: Mapped[list[Favorite]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        lazy="raise",
+    )
+    settings: Mapped[UserSettings | None] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        uselist=False,
+        lazy="raise",
+    )
+    refresh_tokens: Mapped[list[RefreshToken]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        lazy="raise",
+    )
+    password_reset_tokens: Mapped[list[PasswordResetToken]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        lazy="raise",
+    )
+    email_verification_tokens: Mapped[list[EmailVerificationToken]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        lazy="raise",
+    )
+    notifications: Mapped[list[Notification]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        lazy="raise",
+    )
+    activities: Mapped[list[Activity]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        lazy="raise",
+    )
+    generated_images: Mapped[list[GeneratedImage]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        lazy="raise",
+    )
+    visits: Mapped[list[PropertyVisit]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        lazy="raise",
+    )
+    support_tickets: Mapped[list[SupportTicket]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        lazy="raise",
+    )
+    complaints: Mapped[list[Complaint]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        lazy="raise",
+    )
+    refund_requests: Mapped[list[RefundRequest]] = relationship(
         back_populates="user",
         cascade="all, delete-orphan",
         passive_deletes=True,
@@ -203,6 +315,33 @@ class User(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     # ------------------------------------------------------------------
     # Derived state
     # ------------------------------------------------------------------
+    @hybrid_property
+    def is_superuser(self) -> bool:
+        """Whether the account holds platform-wide privileges.
+
+        Derived from :attr:`role` rather than stored, so a privilege check and
+        the role that grants it can never disagree. Assigning to it is still
+        supported — and maps onto the role — because the administration
+        endpoints and the account schemas speak in terms of the flag.
+        """
+        return self.role is UserRole.ADMIN
+
+    @is_superuser.inplace.setter
+    def _set_is_superuser(self, value: bool) -> None:
+        """Promote to administrator, or demote to an ordinary user."""
+        self.role = UserRole.ADMIN if value else UserRole.USER
+
+    @is_superuser.inplace.expression
+    @classmethod
+    def _is_superuser_expression(cls) -> ColumnElement[bool]:
+        """Render the flag as SQL so it stays filterable and sortable."""
+        return case((cls.role == UserRole.ADMIN, True), else_=False)
+
+    @property
+    def is_staff(self) -> bool:
+        """Whether the account may act on support records it does not own."""
+        return self.role.is_staff
+
     @property
     def has_location(self) -> bool:
         """Whether coordinates are on file for this account."""

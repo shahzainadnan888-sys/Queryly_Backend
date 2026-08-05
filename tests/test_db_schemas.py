@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from app.common.enums import FavoriteType, MessageRole, SearchType
+from app.common.enums import FavoriteType, MessageRole, SearchType, Theme, UserRole
 from app.schemas.business_search import BusinessSearchCreate, BusinessSearchResponse
 from app.schemas.conversation import ConversationCreate, ConversationUpdate
 from app.schemas.favorite import FavoriteCreate, FavoriteResponse, FavoriteUpdate
@@ -73,11 +73,15 @@ class TestUserSchemas:
             hashed_password="digest",
             is_active=True,
             is_verified=False,
+            # Assigning the derived flag writes through to ``role``.
             is_superuser=False,
+            onboarding_completed=False,
             # Column defaults are applied on flush, so a transient instance must
             # carry the non-nullable preferences explicitly.
             timezone="UTC",
             language="en",
+            theme=Theme.SYSTEM,
+            accent_color="indigo",
             created_at=NOW,
             updated_at=NOW,
         )
@@ -87,6 +91,25 @@ class TestUserSchemas:
         assert response.username == "mubashir"
         assert response.display_name == "mubashir"
         assert response.profile_picture_url is None
+        assert response.role is UserRole.USER
+        assert response.is_superuser is False
+
+    def test_the_superuser_flag_is_derived_from_the_role(self) -> None:
+        from app.models import User
+
+        user = User(email="a@example.com", username="mubashir", hashed_password="digest")
+
+        user.role = UserRole.ADMIN
+        assert user.is_superuser is True
+        assert user.is_staff is True
+
+        user.role = UserRole.SUPPORT_AGENT
+        assert user.is_superuser is False
+        assert user.is_staff is True
+
+        # Writing the flag writes through to the role, so the two cannot drift.
+        user.is_superuser = True
+        assert user.role is UserRole.ADMIN
 
 
 class TestConversationAndMessageSchemas:

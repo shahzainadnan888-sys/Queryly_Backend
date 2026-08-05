@@ -12,6 +12,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Path, Query, status
 
+from app.common.enums import UserRole
 from app.core.constants import Tags
 from app.core.dependencies import (
     AdminServiceDep,
@@ -47,11 +48,11 @@ UserIdPath = Annotated[uuid.UUID, Path(description="Account identifier.")]
     description=(
         "Returns every account, newest first, with pagination metadata in "
         "`meta.pagination`.\n\n"
-        "`q` matches email address, username and name. The `is_active`, "
-        "`is_verified` and `is_superuser` flags filter on status, and "
-        "`include_deleted` brings closed accounts back into the listing — they "
-        "are hidden by default because a closed account is not one an operator "
-        "is usually looking for."
+        "`q` matches email address, username and name. The `is_active` and "
+        "`is_verified` flags filter on status, `role` narrows to one "
+        "authorisation role, and `include_deleted` brings closed accounts back "
+        "into the listing — they are hidden by default because a closed account "
+        "is not one an operator is usually looking for."
     ),
     responses=_ADMIN_ONLY,
 )
@@ -63,9 +64,7 @@ async def list_users(
     q: Annotated[str | None, Query(max_length=200, description="Free-text search.")] = None,
     is_active: Annotated[bool | None, Query(description="Filter on the active flag.")] = None,
     is_verified: Annotated[bool | None, Query(description="Filter on the verified flag.")] = None,
-    is_superuser: Annotated[
-        bool | None, Query(description="Filter on platform privileges.")
-    ] = None,
+    role: Annotated[UserRole | None, Query(description="Filter on authorisation role.")] = None,
     include_deleted: Annotated[bool, Query(description="Include closed accounts.")] = False,
 ) -> APIResponse[list[UserResponse]]:
     """Return a page of accounts."""
@@ -74,7 +73,7 @@ async def list_users(
         term=q,
         is_active=is_active,
         is_verified=is_verified,
-        is_superuser=is_superuser,
+        role=role,
         include_deleted=include_deleted,
     )
     return paginated_response(
