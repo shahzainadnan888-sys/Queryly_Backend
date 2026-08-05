@@ -1,0 +1,26 @@
+# Editor defaults shared by every contributor, so a file's formatting does not
+# depend on whose editor last opened it. Ruff owns Python formatting; this
+# covers the rest.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+max_line_length = 100
+
+[*.py]
+indent_size = 4
+
+[*.{json,yaml,yml,toml}]
+indent_size = 2
+
+[*.md]
+# Markdown gives meaning to trailing spaces (a hard line break).
+trim_trailing_whitespace = false
+
+[Makefile]
+indent_style = tab

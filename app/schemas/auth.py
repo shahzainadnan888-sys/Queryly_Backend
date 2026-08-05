@@ -1,0 +1,163 @@
+"""Request and response schemas for the authentication module."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal, Self
+from uuid import UUID
+
+from pydantic import Field, SecretStr, model_validator
+
+from app.schemas.common import BaseSchema
+from app.schemas.fields import Email, FullName, Password, Username
+
+#: The OAuth 2.0 token type every bearer response declares (RFC 6750).
+TOKEN_TYPE_BEARER = "bearer"  # noqa: S105
+
+
+class RegisterRequest(BaseSchema):
+    """Payload accepted when creating an account."""
+
+    email: Email
+    username: Username
+    password: Password
+    full_name: FullName | None = Field(default=None, description="Optional display name.")
+
+
+class LoginRequest(BaseSchema):
+    """Payload accepted when signing in.
+
+    A username is accepted in the ``email`` field as well, so the same form
+    works for both identifiers.
+    """
+
+    email: str = Field(
+        min_length=3,
+        max_length=320,
+        description="Email address (or username) identifying the account.",
+    )
+    password: SecretStr = Field(min_length=1, max_length=1024, description="Clear-text password.")
+
+
+class RefreshTokenRequest(BaseSchema):
+    """Payload accepted when exchanging a refresh token for a new pair."""
+
+    refresh_token: str = Field(min_length=1, description="A valid refresh token.")
+
+
+class LogoutRequest(BaseSchema):
+    """Payload accepted when signing out.
+
+    The refresh token is optional: the access token carried in the
+    ``Authorization`` header is always revoked, and supplying the refresh token
+    additionally ends the session it belongs to.
+    """
+
+    refresh_token: str | None = Field(
+        default=None, description="Refresh token to revoke alongside the access token."
+    )
+
+
+class ForgotPasswordRequest(BaseSchema):
+    """Payload accepted when requesting a password-reset token."""
+
+    email: Email
+
+
+class ResetPasswordRequest(BaseSchema):
+    """Payload accepted when completing a password reset."""
+
+    token: str = Field(min_length=1, description="Reset token issued by `forgot-password`.")
+    new_password: Password
+
+
+class ChangePasswordRequest(BaseSchema):
+    """Payload accepted when an authenticated user changes their password."""
+
+    current_password: SecretStr = Field(
+        min_length=1, max_length=1024, description="The password currently in use."
+    )
+    new_password: Password
+
+    @model_validator(mode="after")
+    def _reject_unchanged_password(self) -> Self:
+        """Reject a change that would keep the same password."""
+        if self.current_password.get_secret_value() == self.new_password.get_secret_value():
+            raise ValueError("the new password must differ from the current one")
+        return self
+
+
+class CurrentUserResponse(BaseSchema):
+    """The authenticated account, as returned by `/auth/me`."""
+
+    id: UUID = Field(description="Primary identifier of the account.")
+    email: str = Field(description="Email address.")
+    username: str = Field(description="Public handle.")
+    full_name: str | None = Field(default=None, description="Optional display name.")
+    is_active: bool = Field(description="Whether the account may be used.")
+    is_verified: bool = Field(description="Whether the email address has been confirmed.")
+    is_superuser: bool = Field(description="Whether the account holds platform-wide privileges.")
+    last_login: datetime | None = Field(
+        default=None, description="Time of the most recent successful sign-in, in UTC."
+    )
+    created_at: datetime = Field(description="Account creation time in UTC.")
+    updated_at: datetime = Field(description="Last modification time in UTC.")
+
+
+class TokenResponse(BaseSchema):
+    """A freshly issued token pair."""
+
+    access_token: str = Field(description="Short-lived token for the `Authorization` header.")
+    refresh_token: str = Field(description="Long-lived token used to obtain a new pair.")
+    token_type: Literal["bearer"] = Field(
+        default="bearer", description="Authorization scheme to use."
+    )
+    expires_in: int = Field(description="Access-token lifetime in seconds.")
+    refresh_expires_in: int = Field(description="Refresh-token lifetime in seconds.")
+
+
+class AuthenticatedResponse(TokenResponse):
+    """A token pair together with the account it belongs to."""
+
+    user: CurrentUserResponse = Field(description="The authenticated account.")
+
+
+class PasswordResetIssued(BaseSchema):
+    """Outcome of a password-reset request.
+
+    The same body is returned whether or not the address is registered, so the
+    endpoint cannot be used to discover accounts. ``reset_token`` is populated
+    only outside production, where no mail transport is wired up yet.
+    """
+
+    email_sent: bool = Field(
+        description="Always `true`: a reset link is sent when the address is registered."
+    )
+    expires_in: int = Field(description="Reset-token lifetime in seconds.")
+    reset_token: str | None = Field(
+        default=None,
+        description="The reset token itself; returned only in non-production environments.",
+    )
+
+
+class OperationResult(BaseSchema):
+    """Result of an action that has no resource to return."""
+
+    detail: str = Field(description="Human-readable description of what happened.")
+
+
+__all__ = [
+    "TOKEN_TYPE_BEARER",
+    "AuthenticatedResponse",
+    "ChangePasswordRequest",
+    "CurrentUserResponse",
+    "ForgotPasswordRequest",
+    "LoginRequest",
+    "LogoutRequest",
+    "OperationResult",
+    "PasswordResetIssued",
+    "RefreshTokenRequest",
+    "RegisterRequest",
+    "ResetPasswordRequest",
+    "TokenResponse",
+]

@@ -1,0 +1,82 @@
+# A complete local stack: the API, PostgreSQL and Redis.
+#
+#   cp .env.example .env      # then fill in GROQ_API_KEY / SEARCH_API_KEY
+#   docker compose up --build
+#
+# The database and cache URLs are set here rather than read from .env, because
+# inside the network they are service names, not the managed hosts a deployed
+# environment points at. Everything else comes from .env, so a container runs
+# the same configuration a developer does.
+services:
+  api:
+    build:
+      context: .
+      target: runtime
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      APP_ENV: development
+      DEBUG: "true"
+      DATABASE_URL: postgresql+asyncpg://queryly:queryly@postgres:5432/queryly
+      REDIS_URL: redis://redis:6379/0
+      # Behind compose there is no proxy, so peer addresses are already real.
+      RATE_LIMIT_TRUST_PROXY_HEADERS: "false"
+    volumes:
+      # Live reload during development; drop this mount to run the built image.
+      - ./app:/app/app:ro
+      - queryly-media:/app/media
+      - queryly-logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command:
+      - uvicorn
+      - app.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --reload
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: queryly
+      POSTGRES_PASSWORD: queryly
+      POSTGRES_DB: queryly
+    ports:
+      - "5432:5432"
+    volumes:
+      - queryly-postgres:/var/lib/postgresql/data
+    healthcheck:
+      # The API waits for this: starting against a database that is still
+      # initialising produces a confusing first-request failure.
+      test: ["CMD-SHELL", "pg_isready -U queryly -d queryly"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    # Persistence off: everything here is a cache or a counter, all of it
+    # rebuildable, and an fsync per write buys nothing.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  queryly-postgres:
+  queryly-media:
+  queryly-logs:

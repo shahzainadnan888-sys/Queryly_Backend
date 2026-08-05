@@ -1,0 +1,19 @@
+# Anything that would bloat the build context or leak a secret into an image.
+.git
+.github
+.venv
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[oc]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+logs/
+media/
+docs/
+*.md
+!README.md

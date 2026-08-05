@@ -1,0 +1,55 @@
+# Hooks run on staged files before a commit lands. They are the same checks CI
+# runs, so a green commit locally means a green pipeline — the only arrangement
+# under which people keep the hooks installed.
+#
+#   uv run pre-commit install
+#   uv run pre-commit run --all-files
+default_language_version:
+  python: python3.13
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-added-large-files
+        args: [--maxkb=512]
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+        exclude: \.md$
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      # A committed .env is the single most common way a key leaks.
+      - id: detect-private-key
+      - id: debug-statements
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.13.0
+    hooks:
+      - id: ruff
+        args: [--fix, --exit-non-zero-on-fix]
+      - id: ruff-format
+
+  - repo: https://github.com/pre-commit/mirrors-mypy
+    rev: v1.14.1
+    hooks:
+      - id: mypy
+        files: ^app/
+        additional_dependencies:
+          - pydantic>=2.11.0
+          - pydantic-settings>=2.10.0
+          - sqlalchemy[asyncio]>=2.0.43
+          - types-python-dateutil
+
+  - repo: local
+    hooks:
+      # The hermetic suite only; the integration tests need PostgreSQL and
+      # Redis, which a commit hook has no business assuming.
+      - id: pytest
+        name: pytest (hermetic)
+        entry: uv run pytest -q
+        language: system
+        pass_filenames: false
+        stages: [pre-push]
