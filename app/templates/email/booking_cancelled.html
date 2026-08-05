@@ -1,0 +1,18 @@
+{% extends "_base.html" %}
+{% import "_components.html" as ui %}
+
+{% block preheader %}Your viewing of {{ property_title }} on {{ visit_date }} has been cancelled.{% endblock %}
+
+{% block content %}
+  {{ ui.heading("Your booking is cancelled") }}
+  {{ ui.para("Hi " ~ (name or "there") ~ ", the viewing below has been cancelled. Nothing is owed and no further action is needed.") }}
+  {{ ui.detail_table([
+    ("Booking ID", booking_reference),
+    ("Property", property_title),
+    ("Was scheduled for", visit_date ~ " at " ~ visit_time),
+    ("Reason", reason)
+  ]) }}
+  {{ ui.para("Still interested? The property may still be available — book another time whenever suits you.") }}
+  {{ ui.button("Find another time", property_url) }}
+  {{ ui.signoff() }}
+{% endblock %}

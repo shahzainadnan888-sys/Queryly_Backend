@@ -1,0 +1,19 @@
+{% extends "_base.html" %}
+{% import "_components.html" as ui %}
+
+{% block preheader %}{{ preview }}{% endblock %}
+
+{% block content %}
+  {{ ui.heading(headline) }}
+  {{ ui.para("Hi " ~ (name or "there") ~ ", " ~ intro) }}
+
+  {% if properties %}
+    <div class="text" style="font-size:13px;font-weight:700;letter-spacing:0.8px;
+         text-transform:uppercase;color:#4f46e5;margin:20px 0 12px 0;">{{ list_title }}</div>
+    {% for item in properties %}{{ ui.property_card(item) }}{% endfor %}
+  {% endif %}
+
+  {{ ui.notice("The assistant can do the searching for you — tell it your budget and where you are looking, and it will come back with matches and book viewings.", "info") }}
+  {{ ui.button(cta_label, cta_url) }}
+  {{ ui.signoff() }}
+{% endblock %}

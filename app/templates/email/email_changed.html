@@ -1,0 +1,14 @@
+{% extends "_base.html" %}
+{% import "_components.html" as ui %}
+
+{% block preheader %}Confirm your new email address with the code {{ code }}.{% endblock %}
+
+{% block content %}
+  {{ ui.heading("Confirm your new email") }}
+  {{ ui.para("Hi " ~ (name or "there") ~ ", you asked to change the email on your Queryly account to this address. Enter the code below to confirm it.") }}
+  {{ ui.otp_block(code, expires_minutes) }}
+  {{ ui.detail_table([("Current address", current_email), ("New address", new_email)]) }}
+  {{ ui.notice("Until you enter this code, your account keeps its current address and you sign in with that one. Nothing changes if you do nothing.", "info") }}
+  {{ ui.para("If you did not request this change, ignore this message and consider changing your password.") }}
+  {{ ui.signoff() }}
+{% endblock %}

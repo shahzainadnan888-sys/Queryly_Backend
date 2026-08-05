@@ -1,0 +1,19 @@
+{% extends "_base.html" %}
+{% import "_components.html" as ui %}
+
+{% block preheader %}Your viewing of {{ property_title }} is now {{ status }}.{% endblock %}
+
+{% block content %}
+  {{ ui.heading(headline) }}
+  {{ ui.para("Hi " ~ (name or "there") ~ ", there is an update on your property viewing.") }}
+  {{ ui.detail_table([
+    ("Booking ID", booking_reference),
+    ("Property", property_title),
+    ("Date", visit_date),
+    ("Time", visit_time),
+    ("Status", status)
+  ]) }}
+  {% if message %}{{ ui.notice(message, tone) }}{% endif %}
+  {{ ui.button("Booking details", booking_url) }}
+  {{ ui.signoff() }}
+{% endblock %}

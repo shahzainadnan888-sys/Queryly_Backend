@@ -132,6 +132,20 @@ EMAIL_VERIFICATION_TTL_HOURS: Final[int] = 48
 #: characters; anything longer is truncated rather than rejected.
 USER_AGENT_MAX_LENGTH: Final[int] = 400
 
+#: One-time codes mailed to confirm an address. Six digits is a million
+#: possibilities — small enough that the attempt cap below, not the length, is
+#: what makes it safe.
+OTP_LENGTH: Final[int] = 6
+#: How long a code stays valid.
+OTP_TTL_MINUTES: Final[int] = 10
+#: Wrong codes accepted against one issued code before it is burnt.
+OTP_MAX_ATTEMPTS: Final[int] = 5
+#: How long a caller must wait before asking for another code, so the endpoint
+#: cannot be used to flood an inbox.
+OTP_RESEND_COOLDOWN_SECONDS: Final[int] = 60
+#: Codes an account may request per hour.
+OTP_HOURLY_LIMIT: Final[int] = 6
+
 #: Minimum number of distinct character classes a password must contain.
 PASSWORD_REQUIRED_CLASSES: Final[int] = 4
 #: Argon2id parameters — OWASP's second recommended configuration.
@@ -165,6 +179,15 @@ IMAGE_SNIFF_BYTES: Final[int] = 16
 UPLOAD_CHUNK_SIZE: Final[int] = 64 * 1024
 #: Storage folder holding profile pictures.
 AVATAR_FOLDER: Final[str] = "avatars"
+
+#: Redis namespaces owned by the email module.
+OTP_RATE_NAMESPACE: Final[str] = "otp:rate"
+EMAIL_RATE_NAMESPACE: Final[str] = "email:rate"
+#: Namespace holding the fingerprints of devices an account has signed in from,
+#: so a familiar one does not raise a login alert every time.
+DEVICE_NAMESPACE: Final[str] = "auth:devices"
+#: How long a device stays familiar without being seen again.
+DEVICE_TTL_SECONDS: Final[int] = 90 * 24 * 3600
 
 # ----------------------------------------------------------------------
 # Appearance and preferences

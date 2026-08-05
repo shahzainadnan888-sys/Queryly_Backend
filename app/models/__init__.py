@@ -16,6 +16,7 @@ from app.models.auth_token import (
 from app.models.base import Base, SoftDeleteMixin, TimestampMixin, UUIDPrimaryKeyMixin
 from app.models.business_search import BusinessSearch
 from app.models.conversation import Conversation
+from app.models.email_log import EmailLog
 from app.models.favorite import Favorite
 from app.models.generated_image import GeneratedImage
 from app.models.location_cache import LocationCache
@@ -28,9 +29,11 @@ from app.models.mixins import (
     enum_column,
 )
 from app.models.notification import Notification
+from app.models.otp import OneTimeCode
 from app.models.property import Property
 from app.models.search_history import SearchHistory
 from app.models.support import Complaint, RefundRequest, SupportTicket
+from app.models.ticket_reply import TicketReply
 from app.models.user import User
 from app.models.user_settings import UserSettings
 from app.models.visit import PropertyVisit
@@ -44,12 +47,14 @@ __all__ = [
     "Complaint",
     "Conversation",
     "CoordinatesMixin",
+    "EmailLog",
     "EmailVerificationToken",
     "Favorite",
     "GeneratedImage",
     "LocationCache",
     "Message",
     "Notification",
+    "OneTimeCode",
     "PasswordResetToken",
     "Property",
     "PropertyVisit",
@@ -59,6 +64,7 @@ __all__ = [
     "SearchHistory",
     "SoftDeleteMixin",
     "SupportTicket",
+    "TicketReply",
     "TimestampMixin",
     "UUIDPrimaryKeyMixin",
     "User",

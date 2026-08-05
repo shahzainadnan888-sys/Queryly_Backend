@@ -1,0 +1,20 @@
+{% extends "_base.html" %}
+{% import "_components.html" as ui %}
+
+{% block preheader %}A new sign-in to your Queryly account from {{ browser }} on {{ operating_system }}.{% endblock %}
+
+{% block content %}
+  {{ ui.heading("New sign-in to your account") }}
+  {{ ui.para("Hi " ~ (name or "there") ~ ", your Queryly account was just signed in to from a device we have not seen before.") }}
+  {{ ui.detail_table([
+    ("Time", login_time),
+    ("Browser", browser),
+    ("Operating system", operating_system),
+    ("Approximate location", location),
+    ("IP address", ip_address)
+  ]) }}
+  {{ ui.para("If this was you, there is nothing to do.") }}
+  {{ ui.button("This wasn't me", security_url) }}
+  {{ ui.notice("If you do not recognise this sign-in, change your password now. Doing so signs out every other device immediately.", "danger") }}
+  {{ ui.signoff() }}
+{% endblock %}

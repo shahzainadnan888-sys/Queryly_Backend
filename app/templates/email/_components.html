@@ -1,0 +1,145 @@
+{#
+  Reusable fragments shared by every message.
+
+  Macros rather than includes so each takes explicit arguments — an include
+  inheriting whatever happens to be in scope is how a template ends up
+  rendering the wrong person's name.
+
+  Every macro emits table-based markup with inline styles, for the reasons set
+  out in _base.html.
+#}
+
+{# A heading. #}
+{% macro heading(text) %}
+<h1 class="h1 text" style="margin:0 0 16px 0;font-size:26px;line-height:34px;
+    font-weight:700;color:#101828;letter-spacing:-0.4px;">{{ text }}</h1>
+{% endmacro %}
+
+{# A paragraph of body copy. #}
+{% macro para(text) %}
+<p class="text" style="margin:0 0 16px 0;font-size:15px;line-height:24px;color:#475467;">
+  {{ text }}</p>
+{% endmacro %}
+
+{#
+  A call-to-action button.
+
+  Wrapped in a table with VML for Outlook, which ignores padding and
+  border-radius on an anchor and would otherwise render a bare blue link.
+#}
+{% macro button(label, url) %}
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" class="btn"
+       style="margin:8px 0 24px 0;">
+  <tr>
+    <td align="center" bgcolor="#4f46e5" style="border-radius:8px;">
+      <!--[if mso]>
+      <v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" href="{{ url }}"
+                   style="height:46px;v-text-anchor:middle;width:260px;"
+                   arcsize="16%" stroke="f" fillcolor="#4f46e5">
+        <w:anchorlock/>
+        <center style="color:#ffffff;font-family:Arial,sans-serif;font-size:15px;font-weight:600;">
+          {{ label }}</center>
+      </v:roundrect>
+      <![endif]-->
+      <!--[if !mso]><!-- -->
+      <a href="{{ url }}" style="display:inline-block;padding:13px 30px;font-size:15px;
+         font-weight:600;color:#ffffff;background-color:#4f46e5;border-radius:8px;">
+        {{ label }}</a>
+      <!--<![endif]-->
+    </td>
+  </tr>
+</table>
+{% endmacro %}
+
+{# The same link repeated as text, for a client that strips the button. #}
+{% macro fallback_link(url) %}
+<p class="muted" style="margin:0 0 20px 0;font-size:13px;line-height:20px;color:#667085;">
+  If the button does not work, paste this into your browser:<br />
+  <a href="{{ url }}" style="color:#4f46e5;word-break:break-all;">{{ url }}</a>
+</p>
+{% endmacro %}
+
+{# A one-time code, spaced so it can be read aloud and copied. #}
+{% macro otp_block(code, expires_minutes) %}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
+       style="margin:8px 0 20px 0;">
+  <tr>
+    <td class="panel" align="center" style="background-color:#f5f4ff;border:1px solid #e0defd;
+        border-radius:12px;padding:26px 20px;">
+      <div class="muted" style="font-size:12px;font-weight:600;letter-spacing:1.2px;
+           text-transform:uppercase;color:#667085;margin-bottom:12px;">Verification code</div>
+      <div class="otp" style="font-family:'SF Mono',Menlo,Consolas,monospace;font-size:38px;
+           font-weight:700;letter-spacing:12px;color:#4f46e5;line-height:1;">{{ code }}</div>
+      <div class="muted" style="font-size:13px;color:#667085;margin-top:14px;">
+        Expires in {{ expires_minutes }} minutes</div>
+    </td>
+  </tr>
+</table>
+{% endmacro %}
+
+{# A label/value table — booking details, login details. #}
+{% macro detail_table(rows) %}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
+       class="panel" style="background-color:#f9fafb;border-radius:10px;margin:4px 0 22px 0;">
+  {% for label, value in rows %}
+    {% if value %}
+    <tr>
+      <td style="padding:11px 18px;font-size:13px;color:#667085;width:42%;
+          {% if not loop.last %}border-bottom:1px solid #eef0f4;{% endif %}">{{ label }}</td>
+      <td class="text" style="padding:11px 18px;font-size:14px;color:#101828;font-weight:600;
+          {% if not loop.last %}border-bottom:1px solid #eef0f4;{% endif %}">{{ value }}</td>
+    </tr>
+    {% endif %}
+  {% endfor %}
+</table>
+{% endmacro %}
+
+{# A coloured callout. `tone` is one of: info, warning, success, danger. #}
+{% macro notice(text, tone='info') %}
+{% set palette = {
+  'info':    ('#eef2ff', '#c7d2fe', '#3730a3'),
+  'warning': ('#fffbeb', '#fde68a', '#92400e'),
+  'success': ('#ecfdf5', '#a7f3d0', '#065f46'),
+  'danger':  ('#fef2f2', '#fecaca', '#991b1b')
+} %}
+{% set bg, border, fg = palette.get(tone, palette['info']) %}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
+       style="margin:4px 0 22px 0;">
+  <tr>
+    <td style="background-color:{{ bg }};border:1px solid {{ border }};border-radius:10px;
+        padding:14px 18px;font-size:13px;line-height:21px;color:{{ fg }};">{{ text }}</td>
+  </tr>
+</table>
+{% endmacro %}
+
+{# A property, as it appears in a recommendation list. #}
+{% macro property_card(item) %}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
+       class="panel" style="background-color:#f9fafb;border-radius:10px;margin:0 0 12px 0;">
+  <tr>
+    {% if item.thumbnail %}
+    <td width="96" valign="top" style="padding:14px 0 14px 14px;">
+      <img src="{{ item.thumbnail }}" width="96" height="72" alt=""
+           style="display:block;width:96px;height:72px;object-fit:cover;border-radius:8px;" />
+    </td>
+    {% endif %}
+    <td valign="top" style="padding:14px 16px;">
+      <a href="{{ item.url }}" class="text"
+         style="font-size:15px;font-weight:600;color:#101828;line-height:21px;">{{ item.title }}</a>
+      <div class="muted" style="font-size:13px;color:#667085;margin-top:4px;">
+        {{ item.location }}</div>
+      <div style="font-size:14px;font-weight:700;color:#4f46e5;margin-top:6px;">
+        {{ item.price }}{% if item.meta %}
+          <span class="muted" style="font-weight:400;color:#667085;"> · {{ item.meta }}</span>
+        {% endif %}
+      </div>
+    </td>
+  </tr>
+</table>
+{% endmacro %}
+
+{# A closing signature. #}
+{% macro signoff() %}
+<p class="text" style="margin:26px 0 0 0;font-size:15px;line-height:24px;color:#475467;">
+  — The Queryly team</p>
+{% endmacro %}

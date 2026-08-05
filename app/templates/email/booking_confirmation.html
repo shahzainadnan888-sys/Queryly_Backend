@@ -1,0 +1,24 @@
+{% extends "_base.html" %}
+{% import "_components.html" as ui %}
+
+{% block preheader %}Your viewing of {{ property_title }} is confirmed for {{ visit_date }} at {{ visit_time }}.{% endblock %}
+
+{% block content %}
+  {{ ui.heading("Your booking is confirmed") }}
+  {{ ui.para("Hi " ~ (name or "there") ~ ", your property viewing is booked. An agent will meet you at the address below.") }}
+  {{ ui.detail_table([
+    ("Booking ID", booking_reference),
+    ("Property", property_title),
+    ("Address", property_address),
+    ("Price", price),
+    ("Date", visit_date),
+    ("Time", visit_time),
+    ("Status", status),
+    ("Agent", owner_name),
+    ("Contact", owner_phone)
+  ]) }}
+  {% if map_url %}{{ ui.button("View on map", map_url) }}{% endif %}
+  {{ ui.button("Booking details", booking_url) }}
+  {{ ui.notice("Need to change your plans? You can reschedule or cancel free of charge, any time, from your bookings page.", "info") }}
+  {{ ui.signoff() }}
+{% endblock %}

@@ -1,0 +1,21 @@
+{% extends "_base.html" %}
+{% import "_components.html" as ui %}
+
+{% block preheader %}{{ properties|length }} new properties picked for you this week.{% endblock %}
+
+{% block content %}
+  {{ ui.heading("This week on Queryly") }}
+  {{ ui.para("Hi " ~ (name or "there") ~ ", here is what is new and worth a look" ~ (" in " ~ city if city else "") ~ ".") }}
+
+  {% for section in sections %}
+    {% if section.items %}
+      <div class="text" style="font-size:13px;font-weight:700;letter-spacing:0.8px;
+           text-transform:uppercase;color:#4f46e5;margin:22px 0 12px 0;">{{ section.title }}</div>
+      {% for item in section.items %}{{ ui.property_card(item) }}{% endfor %}
+    {% endif %}
+  {% endfor %}
+
+  {{ ui.button("See everything", browse_url) }}
+  {{ ui.para("Looking for something specific? Describe it to the assistant and it will search for you.") }}
+  {{ ui.signoff() }}
+{% endblock %}

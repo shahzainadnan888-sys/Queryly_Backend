@@ -1,0 +1,25 @@
+{% extends "_base.html" %}
+{% import "_components.html" as ui %}
+
+{% block preheader %}Your account is verified. Here is what you can do with Queryly.{% endblock %}
+
+{% block content %}
+  {{ ui.heading("Welcome to Queryly 🎉") }}
+  {{ ui.para("Hi " ~ (name or "there") ~ ", your email is confirmed and your account is ready. Queryly helps you find a home and answers the questions that come up along the way.") }}
+
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 8px 0;">
+    {% for icon, title, body in features %}
+    <tr>
+      <td width="40" valign="top" style="padding:10px 0;font-size:22px;line-height:26px;">{{ icon }}</td>
+      <td valign="top" style="padding:10px 0;">
+        <div class="text" style="font-size:15px;font-weight:600;color:#101828;line-height:22px;">{{ title }}</div>
+        <div class="muted" style="font-size:14px;color:#667085;line-height:21px;margin-top:2px;">{{ body }}</div>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+
+  {{ ui.button("Open your dashboard", dashboard_url) }}
+  {{ ui.para("Not sure where to start? Ask the assistant something like “3 bedroom apartment in Lahore under 2 crore” and it will do the searching.") }}
+  {{ ui.signoff() }}
+{% endblock %}

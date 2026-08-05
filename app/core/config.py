@@ -222,6 +222,47 @@ class Settings(BaseSettings):
     )
 
     # ------------------------------------------------------------------
+    # Email delivery (Resend)
+    #
+    # Resend is the only transport. Its REST API is called directly over
+    # httpx rather than through the official SDK, which is synchronous and
+    # would block the event loop on every send.
+    # ------------------------------------------------------------------
+    RESEND_API_KEY: str | None = None
+    RESEND_BASE_URL: str = "https://api.resend.com"
+    #: Address every message is sent from. Resend's shared sandbox sender
+    #: (``onboarding@resend.dev``) only delivers to the account owner's own
+    #: address — verify a domain and change this before real users exist.
+    RESEND_FROM_EMAIL: str = "onboarding@resend.dev"
+    RESEND_FROM_NAME: str = "Queryly"
+    RESEND_REPLY_TO: str | None = None
+    RESEND_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0)
+    #: Attempts made for a send that fails for a retryable reason. A 4xx is
+    #: never retried — a rejected address stays rejected however often it is
+    #: presented.
+    EMAIL_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=10)
+    EMAIL_RETRY_BACKOFF_SECONDS: float = Field(default=2.0, gt=0)
+    #: Master switch. With it off, messages are rendered and logged but never
+    #: handed to Resend — what a test suite and a local environment want.
+    EMAIL_ENABLED: bool = True
+    #: Support address printed in every footer.
+    SUPPORT_EMAIL: str = "support@queryly.pk"
+
+    # ------------------------------------------------------------------
+    # Re-engagement
+    # ------------------------------------------------------------------
+    #: Idle hours before a "come back" message is considered.
+    COME_BACK_AFTER_HOURS: int = Field(default=18, ge=1)
+    #: Idle days before a "we miss you" message is considered.
+    MISS_YOU_AFTER_DAYS: int = Field(default=7, ge=1)
+    #: Days that must pass before the same re-engagement message is sent to
+    #: the same person again. This is the anti-spam guarantee.
+    REENGAGEMENT_COOLDOWN_DAYS: int = Field(default=14, ge=1)
+    #: Largest number of recipients one re-engagement run will contact, so a
+    #: misconfigured cron cannot mail the entire user base repeatedly.
+    REENGAGEMENT_BATCH_LIMIT: int = Field(default=200, ge=1)
+
+    # ------------------------------------------------------------------
     # Frontend
     # ------------------------------------------------------------------
     #: Base URL of the web client. Used to build the links mailed for a

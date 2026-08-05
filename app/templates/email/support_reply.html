@@ -1,0 +1,33 @@
+{% extends "_base.html" %}
+{% import "_components.html" as ui %}
+
+{% block preheader %}{{ preview }}{% endblock %}
+
+{% block content %}
+  {{ ui.heading(headline) }}
+  {{ ui.para("Hi " ~ (name or "there") ~ ", " ~ intro) }}
+  {{ ui.detail_table([
+    ("Reference", ticket_number),
+    ("Subject", subject_line),
+    ("Category", category),
+    ("Status", status)
+  ]) }}
+
+  {% if reply_body %}
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 22px 0;">
+    <tr>
+      <td class="panel" style="background-color:#f9fafb;border-left:3px solid #4f46e5;
+          border-radius:0 10px 10px 0;padding:16px 20px;">
+        <div class="muted" style="font-size:12px;font-weight:600;letter-spacing:0.6px;
+             text-transform:uppercase;color:#667085;margin-bottom:8px;">{{ reply_author }}</div>
+        <div class="text" style="font-size:15px;line-height:24px;color:#344054;
+             white-space:pre-wrap;">{{ reply_body }}</div>
+      </td>
+    </tr>
+  </table>
+  {% endif %}
+
+  {{ ui.button("View the conversation", ticket_url) }}
+  {{ ui.para("Replying here reaches the same agent — quote " ~ ticket_number ~ " if you get in touch another way.") }}
+  {{ ui.signoff() }}
+{% endblock %}

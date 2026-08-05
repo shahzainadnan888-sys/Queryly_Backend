@@ -43,9 +43,11 @@ if TYPE_CHECKING:
         RefreshToken,
     )
     from app.models.conversation import Conversation
+    from app.models.email_log import EmailLog
     from app.models.favorite import Favorite
     from app.models.generated_image import GeneratedImage
     from app.models.notification import Notification
+    from app.models.otp import OneTimeCode
     from app.models.search_history import SearchHistory
     from app.models.support import Complaint, RefundRequest, SupportTicket
     from app.models.user_settings import UserSettings
@@ -174,6 +176,28 @@ class User(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         default=None,
         doc="Time of the most recent successful sign-in, in UTC.",
     )
+    last_active_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=None,
+        index=True,
+        doc=(
+            "Last time the account did anything at all. Distinct from "
+            "``last_login``: someone who signed in a month ago and has used "
+            "the product every day since is not idle, and the re-engagement "
+            "jobs read this rather than the sign-in time."
+        ),
+    )
+    pending_email: Mapped[str | None] = mapped_column(
+        String(EMAIL_MAX_LENGTH),
+        nullable=True,
+        default=None,
+        doc=(
+            "Address the user has asked to move to, not yet confirmed. The "
+            "live ``email`` is untouched until the code sent here is entered, "
+            "so a typo cannot lock somebody out of their own account."
+        ),
+    )
     last_latitude: Mapped[Decimal | None] = mapped_column(
         COORDINATE_TYPE,
         nullable=True,
@@ -229,6 +253,17 @@ class User(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         cascade="all, delete-orphan",
         passive_deletes=True,
         uselist=False,
+        lazy="raise",
+    )
+    email_logs: Mapped[list[EmailLog]] = relationship(
+        back_populates="user",
+        passive_deletes=True,
+        lazy="raise",
+    )
+    one_time_codes: Mapped[list[OneTimeCode]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
         lazy="raise",
     )
     refresh_tokens: Mapped[list[RefreshToken]] = relationship(

@@ -47,6 +47,7 @@ from app.models.mixins import enum_column
 from app.utils.datetime_utils import utc_now
 
 if TYPE_CHECKING:
+    from app.models.ticket_reply import TicketReply
     from app.models.user import User
 
 
@@ -127,6 +128,13 @@ class SupportTicket(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     )
 
     user: Mapped[User] = relationship(back_populates="support_tickets", lazy="raise")
+    replies: Mapped[list[TicketReply]] = relationship(
+        back_populates="ticket",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="TicketReply.created_at",
+        lazy="raise",
+    )
     complaints: Mapped[list[Complaint]] = relationship(
         back_populates="ticket",
         cascade="all, delete-orphan",

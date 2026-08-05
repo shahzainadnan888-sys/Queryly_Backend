@@ -48,6 +48,67 @@ class ImageQuality(StrEnum):
     HIGH = "high"
 
 
+# ----------------------------------------------------------------------
+# Email
+# ----------------------------------------------------------------------
+class EmailType(StrEnum):
+    """Which message a delivery attempt was for.
+
+    Recorded on every attempt so failures can be attributed to a template
+    rather than to "email" in general — a bounce rate that is entirely one
+    message is a different problem from one spread across all of them.
+    """
+
+    VERIFICATION_OTP = "verification_otp"
+    WELCOME = "welcome"
+    # An email type, not a credential.
+    PASSWORD_RESET = "password_reset"  # noqa: S105
+    EMAIL_CHANGE = "email_change"
+    LOGIN_ALERT = "login_alert"
+    BOOKING_CONFIRMATION = "booking_confirmation"
+    BOOKING_CANCELLED = "booking_cancelled"
+    BOOKING_STATUS = "booking_status"
+    CONTACT_OWNER = "contact_owner"
+    SUPPORT_TICKET = "support_ticket"
+    SUPPORT_REPLY = "support_reply"
+    WEEKLY_RECOMMENDATIONS = "weekly_recommendations"
+    COME_BACK = "come_back"
+    MISS_YOU = "miss_you"
+
+
+class OtpPurpose(StrEnum):
+    """What presenting a one-time code authorises."""
+
+    EMAIL_VERIFICATION = "email_verification"
+    EMAIL_CHANGE = "email_change"
+
+
+class EmailStatus(StrEnum):
+    """Where a delivery attempt ended up."""
+
+    PENDING = "pending"
+    SENT = "sent"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+    @property
+    def is_terminal(self) -> bool:
+        """Whether no further attempt will be made."""
+        return self is not EmailStatus.PENDING
+
+
+#: Messages a user may switch off. Everything absent from this set is
+#: transactional — a password reset or a login alert is a security notice, and
+#: a preference must not be able to suppress it.
+OPTIONAL_EMAIL_TYPES: frozenset[EmailType] = frozenset(
+    {
+        EmailType.WEEKLY_RECOMMENDATIONS,
+        EmailType.COME_BACK,
+        EmailType.MISS_YOU,
+    }
+)
+
+
 class ServiceState(StrEnum):
     """Lifecycle state of a long-lived service or manager."""
 
@@ -469,11 +530,14 @@ class ImageStatus(StrEnum):
 
 
 __all__ = [
+    "OPTIONAL_EMAIL_TYPES",
     "ActivityType",
     "CacheNamespace",
     "CacheProvider",
     "ComplaintStatus",
     "ComplaintType",
+    "EmailStatus",
+    "EmailType",
     "FavoriteType",
     "FurnishingStatus",
     "ImageProvider",
@@ -485,6 +549,7 @@ __all__ = [
     "NotificationPriority",
     "NotificationType",
     "OrderDirection",
+    "OtpPurpose",
     "PropertyStatus",
     "PropertyType",
     "RefundStatus",

@@ -1,0 +1,29 @@
+{% extends "_base.html" %}
+{% import "_components.html" as ui %}
+
+{% block preheader %}{{ sender_name }} has enquired about {{ property_title }}.{% endblock %}
+
+{% block content %}
+  {{ ui.heading("New enquiry about your property") }}
+  {{ ui.para("Hi " ~ (owner_name or "there") ~ ", someone has asked about one of your listings on Queryly.") }}
+  {{ ui.detail_table([
+    ("From", sender_name),
+    ("Property", property_title),
+    ("Address", property_address),
+    ("Contact", sender_contact)
+  ]) }}
+
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 22px 0;">
+    <tr>
+      <td class="panel" style="background-color:#f9fafb;border-left:3px solid #4f46e5;
+          border-radius:0 10px 10px 0;padding:16px 20px;">
+        <div class="text" style="font-size:15px;line-height:24px;color:#344054;
+             white-space:pre-wrap;">{{ message }}</div>
+      </td>
+    </tr>
+  </table>
+
+  {{ ui.button("Reply to " ~ sender_name, reply_url) }}
+  {{ ui.notice("Enquiries are usually answered within a day. A quick reply meaningfully improves the chance of a viewing.", "info") }}
+  {{ ui.signoff() }}
+{% endblock %}
