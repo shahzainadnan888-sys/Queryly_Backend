@@ -40,14 +40,20 @@ _BLANK_RUNS: Final[re.Pattern[str]] = re.compile(r"\n\s*\n\s*\n+")
 _SPACE_RUNS: Final[re.Pattern[str]] = re.compile(r"[ \t]{2,}")
 
 #: Tags that should become a line break in the text alternative.
-_BREAKS: Final[re.Pattern[str]] = re.compile(
-    r"</(p|div|tr|h1|h2|h3|li|table)>|<br\s*/?>", re.I
-)
+_BREAKS: Final[re.Pattern[str]] = re.compile(r"</(p|div|tr|h1|h2|h3|li|table)>|<br\s*/?>", re.I)
 
 _ENTITIES: Final[dict[str, str]] = {
-    "&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">",
-    "&quot;": '"', "&#39;": "'", "&copy;": "(c)", "&zwnj;": "",
-    "&shy;": "", "&#847;": "", "&#8199;": " ",
+    "&nbsp;": " ",
+    "&amp;": "&",
+    "&lt;": "<",
+    "&gt;": ">",
+    "&quot;": '"',
+    "&#39;": "'",
+    "&copy;": "(c)",
+    "&zwnj;": "",
+    "&shy;": "",
+    "&#847;": "",
+    "&#8199;": " ",
 }
 
 
@@ -125,9 +131,13 @@ class EmailRenderer:
             jinja2.UndefinedError: If the template needs a variable the
                 context did not supply.
         """
-        html = _environment().get_template(template).render(
-            **self._shared(subject=subject, is_optional=is_optional),
-            **(context or {}),
+        html = (
+            _environment()
+            .get_template(template)
+            .render(
+                **self._shared(subject=subject, is_optional=is_optional),
+                **(context or {}),
+            )
         )
         return RenderedEmail(subject=subject, html=html, text=to_text(html))
 

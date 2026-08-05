@@ -43,6 +43,7 @@ SUBJECTS: dict[EmailType, str] = {
     EmailType.WELCOME: "Welcome to Queryly 🎉",
     EmailType.PASSWORD_RESET: "Reset Your Queryly Password",
     EmailType.EMAIL_CHANGE: "Confirm your new Queryly email",
+    EmailType.EMAIL_CHANGED_NOTICE: "The email on your Queryly account was changed",
     EmailType.LOGIN_ALERT: "New sign-in to your Queryly account",
     EmailType.BOOKING_CONFIRMATION: "Your Property Booking is Confirmed",
     EmailType.BOOKING_CANCELLED: "Your property booking was cancelled",
@@ -61,6 +62,7 @@ TEMPLATES: dict[EmailType, str] = {
     EmailType.WELCOME: "welcome.html",
     EmailType.PASSWORD_RESET: "password_reset.html",
     EmailType.EMAIL_CHANGE: "email_changed.html",
+    EmailType.EMAIL_CHANGED_NOTICE: "email_change_notice.html",
     EmailType.LOGIN_ALERT: "login_alert.html",
     EmailType.BOOKING_CONFIRMATION: "booking_confirmation.html",
     EmailType.BOOKING_CANCELLED: "booking_cancelled.html",
@@ -127,13 +129,23 @@ class EmailService(BaseService):
     # ------------------------------------------------------------------
     # Account lifecycle
     # ------------------------------------------------------------------
-    async def send_verification_otp(self, recipient: Recipient, *, code: str) -> EmailLog:
+    async def send_verification_otp(
+        self, recipient: Recipient, *, code: str, verify_url: str | None = None
+    ) -> EmailLog:
         """Send the code that confirms a new account's address.
+
+        Carries a link as well as a code when one is supplied. Somebody who
+        signed up on the device they read mail on should not have to copy six
+        digits between two windows; somebody who signed up on a laptop and
+        reads mail on a phone cannot follow a link usefully, and types the
+        code. One message serves both rather than sending two.
 
         Args:
             recipient: Who to send it to.
             code: The plain code. It is rendered into the message and **never**
                 written to the log.
+            verify_url: Link completing the same verification, when one has
+                been issued.
 
         Returns:
             The delivery record.
@@ -145,6 +157,7 @@ class EmailService(BaseService):
                 "code": code,
                 "expires_minutes": OTP_TTL_MINUTES,
                 "name": recipient.name,
+                "verify_url": verify_url,
             },
         )
 
@@ -212,6 +225,35 @@ class EmailService(BaseService):
                 "expires_minutes": OTP_TTL_MINUTES,
                 "current_email": current_email,
                 "new_email": recipient.email,
+            },
+        )
+
+    async def send_email_change_notice(self, recipient: Recipient, *, new_email: str) -> EmailLog:
+        """Tell an address it is no longer the one on an account.
+
+        Sent to the **old** address, after the change has gone through.
+        Otherwise somebody who takes over an account can move it to an address
+        of their own and the owner never finds out — the mailbox they would
+        have been warned on is the one that stops receiving anything.
+
+        Args:
+            recipient: The address being moved away from.
+            new_email: The address the account moved to, already masked.
+
+        Returns:
+            The delivery record.
+        """
+        return await self._dispatch(
+            EmailType.EMAIL_CHANGED_NOTICE,
+            recipient,
+            context={
+                "name": recipient.name,
+                "previous_email": recipient.email,
+                "new_email": new_email,
+                # ``support_email`` is a shared template variable, supplied by
+                # the renderer to every message. Passing it again here is a
+                # duplicate-keyword TypeError, not an override.
+                "security_url": self._url("/settings/security"),
             },
         )
 

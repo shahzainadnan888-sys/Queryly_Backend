@@ -175,9 +175,7 @@ class ResendClient:
                         message_id,
                         attempt,
                     )
-                    return SendOutcome(
-                        delivered=True, message_id=message_id, attempts=attempt
-                    )
+                    return SendOutcome(delivered=True, message_id=message_id, attempts=attempt)
 
                 last_error = self._describe(response)
                 if response.status_code not in _RETRYABLE_STATUSES:

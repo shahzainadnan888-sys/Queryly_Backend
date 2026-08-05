@@ -200,9 +200,7 @@ async def system_health(
         version=config.APP_VERSION,
         environment=config.APP_ENV.value,
         uptime_seconds=check.uptime_seconds,
-        components=[
-            _redact(component.model_dump(mode="json")) for component in check.components
-        ],
+        components=[_redact(component.model_dump(mode="json")) for component in check.components],
         database=_redact(database),
         redis=_redact(redis_report),
         upstreams=recorder.upstream_snapshot(),

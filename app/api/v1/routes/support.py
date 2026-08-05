@@ -10,6 +10,7 @@ from fastapi import APIRouter, BackgroundTasks, Path, Query, status
 from app.common.enums import (
     ActivityType,
     ComplaintStatus,
+    EmailType,
     NotificationType,
     RefundStatus,
     TicketCategory,
@@ -24,8 +25,11 @@ from app.core.dependencies import (
     NotificationServiceDep,
     PaginationDep,
     RefundServiceDep,
+    TicketReplyServiceDep,
     TicketServiceDep,
+    UserRepositoryDep,
 )
+from app.schemas.email import TicketReplyCreate, TicketReplyResponse
 from app.schemas.response import APIResponse, ResponseSpec, error_responses
 from app.schemas.support import (
     ComplaintCreate,
@@ -39,6 +43,8 @@ from app.schemas.support import (
     TicketCreate,
     TicketResponse,
 )
+from app.services.email_dispatcher import Recipient
+from app.services.email_dispatcher import queue as queue_email
 from app.utils.response import paginated_response, success_response
 
 router = APIRouter(prefix="/support", tags=[Tags.SUPPORT.value])
@@ -147,6 +153,16 @@ async def create_ticket(
         description=ticket.subject,
         metadata={"ticket_id": str(ticket.id)},
     )
+    queue_email(
+        background,
+        EmailType.SUPPORT_TICKET,
+        Recipient(email=user.email, name=user.first_name, user_id=user.id),
+        ticket_number=ticket.ticket_number,
+        ticket_id=ticket.id,
+        subject_line=ticket.subject,
+        category=ticket.category.value.replace("_", " ").title(),
+        status=ticket.status.value.replace("_", " ").title(),
+    )
     return success_response(
         TicketResponse.model_validate(ticket),
         message=f"Ticket {ticket.ticket_number} raised.",
@@ -206,6 +222,102 @@ async def get_ticket(
     """Return one of the caller's tickets."""
     ticket = await tickets.get(ticket_id, user.id)
     return success_response(TicketResponse.model_validate(ticket), message="Ticket retrieved.")
+
+
+# ----------------------------------------------------------------------
+# Ticket replies
+# ----------------------------------------------------------------------
+@router.get(
+    "/tickets/{ticket_id}/replies",
+    response_model=APIResponse[list[TicketReplyResponse]],
+    summary="List a ticket's replies",
+    description=(
+        "Returns the conversation on a ticket, oldest first.\n\n"
+        "**Internal notes are excluded for customers.** They are filtered in "
+        "the database query rather than after it, so a serialisation mistake "
+        "cannot leak an agent's private note to the person it is about. "
+        "Support staff see the full thread, notes included.\n\n"
+        "A ticket belonging to another account answers 404, not 403."
+    ),
+    responses=_NOT_FOUND,
+)
+async def list_ticket_replies(
+    ticket_id: TicketIdPath, user: ActiveUserDep, replies: TicketReplyServiceDep
+) -> APIResponse[list[TicketReplyResponse]]:
+    """Return the replies on a ticket."""
+    thread = await replies.list_replies(ticket_id, reader=user)
+    return success_response(
+        [TicketReplyResponse.model_validate(reply) for reply in thread],
+        message="Replies retrieved.",
+    )
+
+
+@router.post(
+    "/tickets/{ticket_id}/replies",
+    response_model=APIResponse[TicketReplyResponse],
+    status_code=status.HTTP_201_CREATED,
+    summary="Reply to a ticket",
+    description=(
+        "Adds a message to a ticket.\n\n"
+        "The reply moves the ticket: a staff reply sets it to `pending` — "
+        "waiting on the customer — and a customer reply sets it back to "
+        "`open`, because they have said something nobody has answered yet. A "
+        "ticket that is already `resolved` or `closed` answers `409`; raise a "
+        "new one and quote the old reference.\n\n"
+        "Set `is_internal` to leave an agent-only note. It is never shown to "
+        "the customer and never emailed. Only support staff may set it — a "
+        "customer who does is refused with `400` rather than having the flag "
+        "quietly ignored, which would look identical to a note that worked.\n\n"
+        "**A staff reply emails the customer.** A customer's own reply does "
+        "not email them back."
+    ),
+    responses=error_responses(
+        status.HTTP_400_BAD_REQUEST,
+        status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_404_NOT_FOUND,
+        status.HTTP_409_CONFLICT,
+    ),
+)
+async def create_ticket_reply(
+    ticket_id: TicketIdPath,
+    payload: TicketReplyCreate,
+    user: ActiveUserDep,
+    replies: TicketReplyServiceDep,
+    users: UserRepositoryDep,
+    notifications: NotificationServiceDep,
+    background: BackgroundTasks,
+) -> APIResponse[TicketReplyResponse]:
+    """Add a reply to a ticket."""
+    reply, ticket = await replies.add_reply(
+        ticket_id, author=user, body=payload.body, is_internal=payload.is_internal
+    )
+
+    if reply.is_staff_reply and not reply.is_internal:
+        customer = await users.get(ticket.user_id)
+        if customer is not None:
+            background.add_task(
+                notifications.notify,
+                user_id=customer.id,
+                type=NotificationType.SUPPORT_TICKET_UPDATED,
+                title=f"Support replied to {ticket.ticket_number}",
+                message=ticket.subject,
+                action_url=f"/support/tickets/{ticket.id}",
+                metadata={"ticket_id": str(ticket.id)},
+            )
+            queue_email(
+                background,
+                EmailType.SUPPORT_REPLY,
+                Recipient(email=customer.email, name=customer.first_name, user_id=customer.id),
+                ticket_number=ticket.ticket_number,
+                ticket_id=ticket.id,
+                subject_line=ticket.subject,
+                category=ticket.category.value.replace("_", " ").title(),
+                status=ticket.status.value.replace("_", " ").title(),
+                reply_body=reply.body,
+                reply_author=user.full_name or "Queryly Support",
+            )
+
+    return success_response(TicketReplyResponse.model_validate(reply), message="Reply added.")
 
 
 # ----------------------------------------------------------------------

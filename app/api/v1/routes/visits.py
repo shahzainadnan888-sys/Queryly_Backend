@@ -7,15 +7,23 @@ from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Path, Query, status
 
-from app.common.enums import ActivityType, NotificationType, VisitStatus
+from app.common.enums import (
+    ActivityType,
+    EmailType,
+    ListingType,
+    NotificationType,
+    VisitStatus,
+)
 from app.core.constants import Tags
 from app.core.dependencies import (
     ActiveUserDep,
     ActivityServiceDep,
     NotificationServiceDep,
     PaginationDep,
+    PropertyRepositoryDep,
     VisitServiceDep,
 )
+from app.models.property import Property
 from app.models.visit import PropertyVisit
 from app.schemas.property import (
     PropertySummary,
@@ -25,6 +33,8 @@ from app.schemas.property import (
     VisitUpdate,
 )
 from app.schemas.response import APIResponse, ResponseSpec, error_responses
+from app.services.email_dispatcher import Recipient
+from app.services.email_dispatcher import queue as queue_email
 from app.utils.response import paginated_response, success_response
 
 router = APIRouter(prefix="/visits", tags=[Tags.VISITS.value])
@@ -39,6 +49,44 @@ _BOOKING_ERRORS: ResponseSpec = error_responses(
 _NOT_FOUND: ResponseSpec = error_responses(status.HTTP_401_UNAUTHORIZED, status.HTTP_404_NOT_FOUND)
 
 VisitIdPath = Annotated[uuid.UUID, Path(description="Visit identifier.")]
+
+
+def booking_reference(visit: PropertyVisit) -> str:
+    """Return the short reference a customer quotes for a viewing.
+
+    Derived from the identifier rather than stored, so there is no counter to
+    keep and no second column that can drift out of step with the row it
+    labels. Uppercase hex only — a reference is read down a phone line, and
+    mixed case does not survive that.
+
+    Args:
+        visit: The viewing.
+
+    Returns:
+        A reference such as ``VIS-8F3A21``.
+    """
+    return f"VIS-{visit.id.hex[:6].upper()}"
+
+
+def _slot(visit: PropertyVisit) -> tuple[str, str]:
+    """Return a viewing's date and time, formatted for a person."""
+    return visit.visit_date.strftime("%A, %d %B %Y"), visit.visit_time.strftime("%H:%M")
+
+
+def _address(listing: Property) -> str:
+    """Return a listing's address as one line."""
+    return ", ".join(part for part in (listing.address, listing.area, listing.city) if part)
+
+
+def _price(listing: Property) -> str:
+    """Return a listing's price with its currency and rental period."""
+    suffix = "/month" if listing.listing_type is ListingType.RENT else ""
+    return f"{listing.currency} {listing.price:,.0f}{suffix}"
+
+
+def _status_label(status: VisitStatus) -> str:
+    """Return a viewing status as a phrase rather than an identifier."""
+    return status.value.replace("_", " ").title()
 
 
 def _to_response(visit: PropertyVisit) -> VisitResponse:
@@ -93,6 +141,7 @@ async def book_visit(
     payload: VisitCreate,
     user: ActiveUserDep,
     visits: VisitServiceDep,
+    properties: PropertyRepositoryDep,
     notifications: NotificationServiceDep,
     activity: ActivityServiceDep,
     background: BackgroundTasks,
@@ -121,6 +170,28 @@ async def book_visit(
         title="Booked a property visit",
         metadata={"visit_id": str(visit.id), "property_id": str(visit.property_id)},
     )
+
+    listing = await properties.get(visit.property_id)
+    if listing is not None:
+        visit_date, visit_time = _slot(visit)
+        queue_email(
+            background,
+            EmailType.BOOKING_CONFIRMATION,
+            Recipient(email=user.email, name=user.first_name, user_id=user.id),
+            booking_reference=booking_reference(visit),
+            booking_id=visit.id,
+            property_title=listing.title,
+            property_address=_address(listing),
+            price=_price(listing),
+            visit_date=visit_date,
+            visit_time=visit_time,
+            status=_status_label(visit.status),
+            owner_name=listing.owner_name,
+            owner_phone=listing.owner_phone,
+            latitude=listing.latitude,
+            longitude=listing.longitude,
+        )
+
     return success_response(_to_response(visit), message="Visit booked.")
 
 
@@ -196,6 +267,8 @@ async def reschedule_visit(
     payload: VisitUpdate,
     user: ActiveUserDep,
     visits: VisitServiceDep,
+    properties: PropertyRepositoryDep,
+    background: BackgroundTasks,
 ) -> APIResponse[VisitResponse]:
     """Move one of the caller's viewings."""
     visit = await visits.reschedule(
@@ -204,6 +277,23 @@ async def reschedule_visit(
         visit_date=payload.visit_date,
         visit_time=payload.visit_time,
         notes=payload.notes,
+    )
+
+    listing = await properties.get(visit.property_id)
+    visit_date, visit_time = _slot(visit)
+    queue_email(
+        background,
+        EmailType.BOOKING_STATUS,
+        Recipient(email=user.email, name=user.first_name, user_id=user.id),
+        booking_reference=booking_reference(visit),
+        booking_id=visit.id,
+        property_title=listing.title if listing else "your viewing",
+        visit_date=visit_date,
+        visit_time=visit_time,
+        status=_status_label(visit.status),
+        headline="Your viewing has moved",
+        message=f"It is now {visit_date} at {visit_time}.",
+        tone="info",
     )
     return success_response(_to_response(visit), message="Visit rescheduled.")
 
@@ -225,6 +315,7 @@ async def cancel_visit(
     visit_id: VisitIdPath,
     user: ActiveUserDep,
     visits: VisitServiceDep,
+    properties: PropertyRepositoryDep,
     notifications: NotificationServiceDep,
     background: BackgroundTasks,
     payload: VisitCancel | None = None,
@@ -232,6 +323,20 @@ async def cancel_visit(
     """Cancel one of the caller's viewings."""
     visit = await visits.cancel(
         visit_id=visit_id, user_id=user.id, reason=payload.reason if payload else None
+    )
+
+    listing = await properties.get(visit.property_id)
+    visit_date, visit_time = _slot(visit)
+    queue_email(
+        background,
+        EmailType.BOOKING_CANCELLED,
+        Recipient(email=user.email, name=user.first_name, user_id=user.id),
+        booking_reference=booking_reference(visit),
+        property_id=visit.property_id,
+        property_title=listing.title if listing else "the property",
+        visit_date=visit_date,
+        visit_time=visit_time,
+        reason=visit.cancellation_reason,
     )
     background.add_task(
         notifications.notify,

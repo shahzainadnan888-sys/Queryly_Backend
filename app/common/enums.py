@@ -64,6 +64,9 @@ class EmailType(StrEnum):
     # An email type, not a credential.
     PASSWORD_RESET = "password_reset"  # noqa: S105
     EMAIL_CHANGE = "email_change"
+    # Sent to the address being moved *away* from. Without it, taking over an
+    # account and changing its address leaves the owner with no witness.
+    EMAIL_CHANGED_NOTICE = "email_changed_notice"
     LOGIN_ALERT = "login_alert"
     BOOKING_CONFIRMATION = "booking_confirmation"
     BOOKING_CANCELLED = "booking_cancelled"
@@ -455,6 +458,7 @@ class NotificationType(StrEnum):
     PROPERTY_VISIT_SCHEDULED = "property_visit_scheduled"
     VISIT_CANCELLED = "visit_cancelled"
     SUPPORT_TICKET_CREATED = "support_ticket_created"
+    SUPPORT_TICKET_UPDATED = "support_ticket_updated"
     COMPLAINT_CREATED = "complaint_created"
     REFUND_REQUESTED = "refund_requested"
     REFUND_APPROVED = "refund_approved"
@@ -485,6 +489,7 @@ class ActivityType(StrEnum):
     NEARBY_SEARCH = "nearby_search"
     WEB_SEARCH = "web_search"
     VISIT_SCHEDULED = "visit_scheduled"
+    PROPERTY_ENQUIRY = "property_enquiry"
     SUPPORT_TICKET = "support_ticket"
     COMPLAINT = "complaint"
     REFUND = "refund"

@@ -6,16 +6,21 @@ import uuid
 from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, Path, Query, status
+from fastapi import APIRouter, BackgroundTasks, Path, Query, status
 
-from app.common.enums import ListingType, PropertyStatus, PropertyType
+from app.common.enums import ActivityType, EmailType, ListingType, PropertyStatus, PropertyType
 from app.core.constants import Tags
 from app.core.dependencies import (
+    ActiveUserDep,
+    ActivityServiceDep,
+    EnquiryServiceDep,
     OptionalUserDep,
     PaginationDep,
     PropertyServiceDep,
     RecommendationServiceDep,
 )
+from app.core.exceptions import BadRequestError
+from app.schemas.email import EnquirySent, PropertyEnquiryRequest
 from app.schemas.property import (
     PropertyFacets,
     PropertyFilters,
@@ -25,6 +30,8 @@ from app.schemas.property import (
     RecommendationRequest,
 )
 from app.schemas.response import APIResponse, ResponseSpec, error_responses
+from app.services.email_dispatcher import Recipient
+from app.services.email_dispatcher import queue as queue_email
 from app.services.recommendation_service import PropertyPreferences
 from app.services.support_orchestrator import extract_memory
 from app.utils.response import paginated_response, success_response
@@ -252,6 +259,77 @@ async def get_property(
     """Return one listing in full."""
     listing = await properties.get(property_id)
     return success_response(PropertyResponse.model_validate(listing), message="Property retrieved.")
+
+
+@router.post(
+    "/{property_id}/contact",
+    response_model=APIResponse[EnquirySent],
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Ask about a property",
+    description=(
+        "Passes a question about a listing to whoever is selling it.\n\n"
+        "**Neither side learns the other's address.** The message is sent by "
+        "Queryly with a reply-to of the contact the enquirer supplied, so the "
+        "owner can answer without the enquirer's address being published to "
+        "them by us, and the owner's own address is never returned to the "
+        "enquirer. `reply_to` echoes back where the reply has been directed so "
+        "a client can show it.\n\n"
+        "`contact_email` defaults to the signed-in account's address. Supply "
+        "one to be replied to elsewhere.\n\n"
+        "Answers `202`, not `201`: nothing is created, and the message is "
+        "handed to a background task, so a response means the enquiry was "
+        "accepted rather than that it has landed. A listing with no contact on "
+        "file answers `400` and suggests raising a support ticket."
+    ),
+    responses=error_responses(
+        status.HTTP_400_BAD_REQUEST,
+        status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_404_NOT_FOUND,
+    ),
+)
+async def contact_property_owner(
+    property_id: PropertyIdPath,
+    payload: PropertyEnquiryRequest,
+    user: ActiveUserDep,
+    enquiries: EnquiryServiceDep,
+    activity: ActivityServiceDep,
+    background: BackgroundTasks,
+) -> APIResponse[EnquirySent]:
+    """Pass an enquiry about a listing to its owner."""
+    listing, destination = await enquiries.prepare(property_id)
+
+    reply_to = payload.contact_email or user.email
+    if not reply_to:
+        raise BadRequestError("Supply a contact_email so the owner can reply.")
+
+    queue_email(
+        background,
+        EmailType.CONTACT_OWNER,
+        Recipient(email=destination, name=listing.owner_name),
+        sender_name=payload.name or user.full_name or user.username,
+        sender_contact=reply_to,
+        property_id=listing.id,
+        property_title=listing.title,
+        property_address=f"{listing.area}, {listing.city}",
+        message=payload.message,
+    )
+    background.add_task(
+        activity.record,
+        user_id=user.id,
+        activity_type=ActivityType.PROPERTY_ENQUIRY,
+        title=f"Enquired about {listing.title}",
+        description=f"{listing.area}, {listing.city}",
+        metadata={"property_id": str(listing.id)},
+    )
+
+    return success_response(
+        EnquirySent(
+            property_id=listing.id,
+            reply_to=reply_to,
+            detail="Your enquiry is on its way. Replies will go to the address shown.",
+        ),
+        message="Enquiry sent.",
+    )
 
 
 __all__ = ["router"]

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import uuid
 
+from app.common.enums import EmailType
 from app.core.config import Settings
 from app.core.constants import PASSWORD_RESET_TTL_MINUTES
 from app.core.exceptions import (
@@ -42,6 +43,8 @@ from app.schemas.auth import (
 )
 from app.services.base import BaseService
 from app.services.credential_service import CredentialService, IssuedLink
+from app.services.email_dispatcher import Recipient, TaskQueue
+from app.services.email_dispatcher import queue as queue_email
 from app.services.token_service import TokenPair, TokenService
 
 
@@ -278,7 +281,9 @@ class AuthService(BaseService):
         self.log.info("Changed the password of account {}", user.id)
         return revoked
 
-    async def forgot_password(self, payload: ForgotPasswordRequest) -> PasswordResetIssued:
+    async def forgot_password(
+        self, payload: ForgotPasswordRequest, *, tasks: TaskQueue | None = None
+    ) -> PasswordResetIssued:
         """Issue a password-reset token for a registered address.
 
         The response is identical whether or not the address is registered, so
@@ -288,6 +293,8 @@ class AuthService(BaseService):
 
         Args:
             payload: Validated reset request.
+            tasks: Queue the reset email is sent on. Without one nothing is
+                sent, which is what a test wants and never what a caller does.
 
         Returns:
             The (account-agnostic) outcome of the request.
@@ -297,10 +304,14 @@ class AuthService(BaseService):
 
         if user is not None and user.is_active:
             link = await self.credentials.issue_password_reset(user.id)
-            self._deliver(
-                to=user.email,
-                subject="Reset your Queryly password",
-                url=f"{self.settings.FRONTEND_URL}/reset-password?token={link.token}",
+            # Queued rather than sent here: whether the address is registered
+            # must not be inferable from how long this endpoint takes, and a
+            # send that blocks the response is exactly that tell.
+            queue_email(
+                tasks,
+                EmailType.PASSWORD_RESET,
+                Recipient(email=user.email, name=user.first_name, user_id=user.id),
+                token=link.token,
             )
         else:
             self.log.info("Password reset requested for an unknown or inactive address")
@@ -348,14 +359,20 @@ class AuthService(BaseService):
     # ------------------------------------------------------------------
     # Email verification
     # ------------------------------------------------------------------
-    async def request_email_verification(self, user: User) -> EmailVerificationIssued:
+    async def request_email_verification(
+        self, user: User
+    ) -> tuple[EmailVerificationIssued, str | None]:
         """Issue a link confirming the account's email address.
+
+        Returns the raw token alongside the response body rather than putting
+        it in one: the caller needs it to build the message, and production
+        withholds it from the wire.
 
         Args:
             user: Account to confirm.
 
         Returns:
-            The outcome, carrying the raw token outside production.
+            The outcome and the raw token, or ``None`` when already verified.
         """
         if user.is_verified:
             return EmailVerificationIssued(
@@ -363,20 +380,15 @@ class AuthService(BaseService):
                 already_verified=True,
                 expires_in=0,
                 verification_token=None,
-            )
+            ), None
 
         link = await self.credentials.issue_email_verification(user_id=user.id, email=user.email)
-        self._deliver(
-            to=user.email,
-            subject="Confirm your Queryly email address",
-            url=f"{self.settings.FRONTEND_URL}/verify-email?token={link.token}",
-        )
         return EmailVerificationIssued(
             email_sent=True,
             already_verified=False,
             expires_in=link.expires_in,
             verification_token=None if self.settings.is_production else link.token,
-        )
+        ), link.token
 
     async def verify_email(self, token: str) -> User:
         """Confirm an email address from a mailed link.
@@ -467,27 +479,6 @@ class AuthService(BaseService):
         """
         pair = await self._issue_pair(user, user_agent=user_agent)
         return self._authenticated_response(user, pair)
-
-    # ------------------------------------------------------------------
-    # Mail
-    # ------------------------------------------------------------------
-    def _deliver(self, *, to: str, subject: str, url: str) -> None:
-        """Stand in for sending an email.
-
-        No transport is wired up yet, so the link is logged instead. It is
-        logged at ``INFO`` deliberately: in development the log *is* the inbox,
-        and a reset flow that cannot be completed locally does not get tested.
-
-        Production withholds the token from the API response, so the log is the
-        only place it appears — which is also why this must be replaced by a
-        real transport before the service handles anyone's real address.
-
-        Args:
-            to: Recipient address.
-            subject: Subject line.
-            url: The link the message carries.
-        """
-        self.log.info("[mock email] to={} subject={!r} link={}", to, subject, url)
 
     # ------------------------------------------------------------------
     # Presentation

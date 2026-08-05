@@ -47,6 +47,7 @@ from app.repositories.auth_token_repository import (
 from app.repositories.base import BaseRepository
 from app.repositories.business_search_repository import BusinessSearchRepository
 from app.repositories.conversation_repository import ConversationRepository
+from app.repositories.email_repository import EmailLogRepository, OneTimeCodeRepository
 from app.repositories.favorite_repository import FavoriteRepository
 from app.repositories.location_cache_repository import LocationCacheRepository
 from app.repositories.message_repository import MessageRepository
@@ -67,7 +68,7 @@ from app.repositories.support_repository import (
 from app.repositories.user_repository import UserRepository
 from app.repositories.visit_repository import VisitRepository
 from app.schemas.pagination import PaginationParams, SortOrder
-from app.services.activity_service import ActivityService
+from app.services.activity_service import ActivityService, client_address
 from app.services.admin_service import AdminService
 from app.services.auth_service import AuthService
 from app.services.business_ranking_service import BusinessRankingService
@@ -76,6 +77,9 @@ from app.services.chat_service import ChatService
 from app.services.conversation_service import ConversationService
 from app.services.credential_service import CredentialService
 from app.services.dashboard_service import DashboardService
+from app.services.device_service import DeviceService
+from app.services.email_service import EmailService
+from app.services.enquiry_service import PropertyEnquiryService, TicketReplyService
 from app.services.favorite_service import FavoriteService
 from app.services.geocoding_service import GeocodingService, ReverseGeocodingService
 from app.services.groq_service import GroqService, get_groq_service
@@ -95,6 +99,7 @@ from app.services.place_intent_service import PlaceIntentService
 from app.services.prompts import SystemPromptBuilder, get_prompt_builder
 from app.services.property_service import PropertyService
 from app.services.recommendation_service import RecommendationService
+from app.services.reengagement_service import ReengagementService
 from app.services.request_queue_service import RequestQueueService
 from app.services.revision_service import RevisionService
 from app.services.search_cache_service import SearchCacheService
@@ -113,6 +118,7 @@ from app.services.token_service import TokenService
 from app.services.upload_service import UploadService
 from app.services.usage_service import UsageService
 from app.services.user_service import UserService
+from app.services.verification_service import VerificationService
 from app.services.visit_service import VisitService
 
 # ----------------------------------------------------------------------
@@ -150,6 +156,15 @@ def get_user_agent(user_agent: Annotated[str | None, Header()] = None) -> str:
 
 UserAgentDep = Annotated[str, Depends(get_user_agent)]
 """Caller-provided ``User-Agent`` header."""
+
+
+def get_client_ip(request: Request, config: SettingsDep) -> str | None:
+    """Return the address the request came from."""
+    return client_address(request, trust_proxy=config.RATE_LIMIT_TRUST_PROXY_HEADERS)
+
+
+ClientIPDep = Annotated[str | None, Depends(get_client_ip)]
+"""Address the request came from, honouring proxy headers only when trusted."""
 
 
 # ----------------------------------------------------------------------
@@ -315,6 +330,8 @@ get_activity_repository = repository_provider(ActivityRepository)
 get_generated_image_repository = repository_provider(GeneratedImageRepository)
 get_user_settings_repository = repository_provider(UserSettingsRepository)
 get_ai_usage_repository = repository_provider(AIUsageRepository)
+get_email_log_repository = repository_provider(EmailLogRepository)
+get_one_time_code_repository = repository_provider(OneTimeCodeRepository)
 get_refresh_token_repository = repository_provider(RefreshTokenRepository)
 get_password_reset_repository = repository_provider(PasswordResetRepository)
 get_verification_repository = repository_provider(VerificationRepository)
@@ -350,6 +367,12 @@ UserSettingsRepositoryDep = Annotated[UserSettingsRepository, Depends(get_user_s
 
 AIUsageRepositoryDep = Annotated[AIUsageRepository, Depends(get_ai_usage_repository)]
 """Request-scoped AI usage repository."""
+
+EmailLogRepositoryDep = Annotated[EmailLogRepository, Depends(get_email_log_repository)]
+"""Request-scoped email delivery log repository."""
+
+OneTimeCodeRepositoryDep = Annotated[OneTimeCodeRepository, Depends(get_one_time_code_repository)]
+"""Request-scoped one-time code repository."""
 
 RefreshTokenRepositoryDep = Annotated[RefreshTokenRepository, Depends(get_refresh_token_repository)]
 """Request-scoped refresh-token repository."""
@@ -1041,6 +1064,77 @@ ImageServiceDep = Annotated[ImageService, Depends(get_image_service)]
 """Runs image-generation jobs and reads their history."""
 
 
+# ----------------------------------------------------------------------
+# Email
+# ----------------------------------------------------------------------
+def get_email_service(logs: EmailLogRepositoryDep, config: SettingsDep) -> EmailService:
+    """Build the email service for the current request."""
+    return EmailService(logs, config=config)
+
+
+EmailServiceDep = Annotated[EmailService, Depends(get_email_service)]
+"""Sends every message the platform sends, and records each attempt."""
+
+
+def get_verification_service(
+    codes: OneTimeCodeRepositoryDep,
+    users: UserRepositoryDep,
+    cache: RedisDep,
+    config: SettingsDep,
+) -> VerificationService:
+    """Build the one-time-code service for the current request."""
+    return VerificationService(codes=codes, users=users, cache=cache, config=config)
+
+
+VerificationServiceDep = Annotated[VerificationService, Depends(get_verification_service)]
+"""Issues and verifies the codes that confirm an email address."""
+
+
+def get_device_service(cache: RedisDep, config: SettingsDep) -> DeviceService:
+    """Build the device-recognition service for the current request."""
+    return DeviceService(cache=cache, config=config)
+
+
+DeviceServiceDep = Annotated[DeviceService, Depends(get_device_service)]
+"""Remembers which devices an account has signed in from."""
+
+
+def get_ticket_reply_service(
+    tickets: TicketRepositoryDep, config: SettingsDep
+) -> TicketReplyService:
+    """Build the ticket-reply service for the current request."""
+    return TicketReplyService(tickets=tickets, config=config)
+
+
+TicketReplyServiceDep = Annotated[TicketReplyService, Depends(get_ticket_reply_service)]
+"""Adds and reads the messages on a support ticket."""
+
+
+def get_enquiry_service(
+    properties: PropertyRepositoryDep, config: SettingsDep
+) -> PropertyEnquiryService:
+    """Build the property-enquiry service for the current request."""
+    return PropertyEnquiryService(properties=properties, config=config)
+
+
+EnquiryServiceDep = Annotated[PropertyEnquiryService, Depends(get_enquiry_service)]
+"""Passes a question about a listing to whoever is selling it."""
+
+
+def get_reengagement_service(
+    emails: EmailServiceDep,
+    logs: EmailLogRepositoryDep,
+    properties: PropertyRepositoryDep,
+    config: SettingsDep,
+) -> ReengagementService:
+    """Build the re-engagement campaign runner for the current request."""
+    return ReengagementService(emails=emails, logs=logs, properties=properties, config=config)
+
+
+ReengagementServiceDep = Annotated[ReengagementService, Depends(get_reengagement_service)]
+"""Runs the weekly digest and the two idle nudges."""
+
+
 async def get_access_token_payload(
     credentials: BearerCredentialsDep, tokens: TokenServiceDep
 ) -> TokenPayload:
@@ -1286,6 +1380,7 @@ __all__ = [
     "BusinessSearchRepositoryDep",
     "CacheServiceDep",
     "ChatServiceDep",
+    "ClientIPDep",
     "ConversationRepositoryDep",
     "ConversationServiceDep",
     "CurrentUserDep",

@@ -4,17 +4,21 @@ from __future__ import annotations
 
 from fastapi import APIRouter, BackgroundTasks, status
 
-from app.common.enums import ActivityType, NotificationType
+from app.common.enums import ActivityType, EmailType, NotificationType, OtpPurpose
 from app.core.constants import Tags
 from app.core.dependencies import (
     ActiveUserDep,
     ActivityServiceDep,
     AuthServiceDep,
+    ClientIPDep,
     CredentialServiceDep,
     CurrentUserDep,
+    DeviceServiceDep,
     NotificationServiceDep,
     TokenPayloadDep,
     UserAgentDep,
+    UserRepositoryDep,
+    VerificationServiceDep,
 )
 from app.schemas.auth import (
     AuthenticatedResponse,
@@ -34,14 +38,21 @@ from app.schemas.auth import (
     TokenResponse,
     VerifyEmailRequest,
 )
+from app.schemas.email import OtpIssued, OtpVerifyRequest
 from app.schemas.response import APIResponse, ErrorResponse, ResponseSpec
+from app.services.email_dispatcher import Recipient
+from app.services.email_dispatcher import queue as queue_email
+from app.utils.datetime_utils import utc_now
 from app.utils.response import success_response
+from app.utils.strings import mask_email
 
 router = APIRouter(prefix="/auth", tags=[Tags.AUTH.value])
 
 _UNAUTHORIZED: ResponseSpec = {status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse}}
 _CONFLICT: ResponseSpec = {status.HTTP_409_CONFLICT: {"model": ErrorResponse}}
 _FORBIDDEN: ResponseSpec = {status.HTTP_403_FORBIDDEN: {"model": ErrorResponse}}
+_TOO_MANY: ResponseSpec = {status.HTTP_429_TOO_MANY_REQUESTS: {"model": ErrorResponse}}
+_BAD_REQUEST: ResponseSpec = {status.HTTP_400_BAD_REQUEST: {"model": ErrorResponse}}
 
 
 @router.post(
@@ -58,10 +69,29 @@ _FORBIDDEN: ResponseSpec = {status.HTTP_403_FORBIDDEN: {"model": ErrorResponse}}
     responses=_CONFLICT | {status.HTTP_422_UNPROCESSABLE_CONTENT: {"model": ErrorResponse}},
 )
 async def register(
-    payload: RegisterRequest, auth: AuthServiceDep, user_agent: UserAgentDep
+    payload: RegisterRequest,
+    auth: AuthServiceDep,
+    users: UserRepositoryDep,
+    verification: VerificationServiceDep,
+    background: BackgroundTasks,
+    user_agent: UserAgentDep,
 ) -> APIResponse[AuthenticatedResponse]:
-    """Create an account and return a token pair for it."""
+    """Create an account, sign it in and send its verification code."""
     result = await auth.register(payload, user_agent=user_agent)
+
+    # Already in the session's identity map, so this is a lookup rather than a
+    # round trip. The service returns the wire representation; the code has to
+    # be issued against the record.
+    user = await users.get(result.user.id)
+    if user is not None:
+        issued = await verification.issue_verification_code(user)
+        queue_email(
+            background,
+            EmailType.VERIFICATION_OTP,
+            Recipient(email=issued.email, name=user.first_name, user_id=user.id),
+            code=issued.code,
+        )
+
     return success_response(result, message="Account created successfully.")
 
 
@@ -77,10 +107,33 @@ async def register(
     responses=_UNAUTHORIZED | _FORBIDDEN,
 )
 async def login(
-    payload: LoginRequest, auth: AuthServiceDep, user_agent: UserAgentDep
+    payload: LoginRequest,
+    auth: AuthServiceDep,
+    devices: DeviceServiceDep,
+    background: BackgroundTasks,
+    user_agent: UserAgentDep,
+    client_ip: ClientIPDep,
 ) -> APIResponse[AuthenticatedResponse]:
-    """Verify credentials and return a token pair."""
+    """Verify credentials, return a token pair and flag an unfamiliar device."""
     result = await auth.login(payload, user_agent=user_agent)
+
+    # Only an unrecognised device raises an alert. One on every sign-in trains
+    # people to ignore the alert, which is worse than not sending it.
+    info, known = await devices.inspect(
+        user_id=result.user.id, user_agent=user_agent, ip_address=client_ip
+    )
+    if not known:
+        queue_email(
+            background,
+            EmailType.LOGIN_ALERT,
+            Recipient(email=result.user.email, name=result.user.full_name, user_id=result.user.id),
+            login_time=utc_now().strftime("%d %B %Y at %H:%M UTC"),
+            browser=info.browser,
+            operating_system=info.operating_system,
+            location=None,
+            ip_address=info.ip_address,
+        )
+
     return success_response(result, message="Signed in successfully.")
 
 
@@ -140,10 +193,10 @@ async def logout(
     ),
 )
 async def forgot_password(
-    payload: ForgotPasswordRequest, auth: AuthServiceDep
+    payload: ForgotPasswordRequest, auth: AuthServiceDep, background: BackgroundTasks
 ) -> APIResponse[PasswordResetIssued]:
     """Issue a password-reset token when the address is registered."""
-    result = await auth.forgot_password(payload)
+    result = await auth.forgot_password(payload, tasks=background)
     return success_response(
         result, message="If the address is registered, a reset link has been sent."
     )
@@ -250,16 +303,35 @@ async def change_password(
     responses=_UNAUTHORIZED,
 )
 async def request_email_verification(
-    user: ActiveUserDep, auth: AuthServiceDep
+    user: ActiveUserDep,
+    auth: AuthServiceDep,
+    verification: VerificationServiceDep,
+    background: BackgroundTasks,
 ) -> APIResponse[EmailVerificationIssued]:
-    """Issue an email-verification link for the caller."""
-    result = await auth.request_email_verification(user)
+    """Send the caller a verification code, with a link alongside it."""
+    result, token = await auth.request_email_verification(user)
+
+    if not result.already_verified:
+        # Rate limiting lives on the code issuer, and applies to the link as
+        # well because both arrive in the same message: the resource being
+        # protected is somebody's inbox, not either mechanism.
+        issued = await verification.issue_verification_code(user)
+        queue_email(
+            background,
+            EmailType.VERIFICATION_OTP,
+            Recipient(email=issued.email, name=user.first_name, user_id=user.id),
+            code=issued.code,
+            verify_url=(
+                f"{auth.settings.FRONTEND_URL}/verify-email?token={token}" if token else None
+            ),
+        )
+
     return success_response(
         result,
         message=(
             "Your address is already confirmed."
             if result.already_verified
-            else "A verification link has been sent."
+            else "A verification code has been sent."
         ),
     )
 
@@ -280,12 +352,95 @@ async def request_email_verification(
     responses=_UNAUTHORIZED | _FORBIDDEN,
 )
 async def verify_email(
-    payload: VerifyEmailRequest, auth: AuthServiceDep
+    payload: VerifyEmailRequest, auth: AuthServiceDep, background: BackgroundTasks
 ) -> APIResponse[CurrentUserResponse]:
     """Confirm an email address from a mailed token."""
     user = await auth.verify_email(payload.token)
+    queue_email(
+        background,
+        EmailType.WELCOME,
+        Recipient(email=user.email, name=user.first_name, user_id=user.id),
+    )
     return success_response(
         CurrentUserResponse.model_validate(user), message="Email address confirmed."
+    )
+
+
+@router.post(
+    "/verify-email/confirm",
+    response_model=APIResponse[CurrentUserResponse],
+    summary="Confirm an email address with a code",
+    description=(
+        "Completes verification using the six-digit code from the email, for "
+        "clients that would rather have the user type a code than follow a "
+        "link — the usual case when somebody signs up on a laptop and reads "
+        "their mail on a phone.\n\n"
+        "The code expires after 10 minutes and is spent on first use. Five "
+        "wrong guesses burn it, and the remaining allowance is reported as "
+        "`attempts_remaining` so a client can warn before the last one.\n\n"
+        "Unlike `/auth/verify-email` this is **authenticated**: the code is "
+        "short enough to be guessable, so it is only accepted from the account "
+        "it was issued to."
+    ),
+    responses=_UNAUTHORIZED | _BAD_REQUEST,
+)
+async def confirm_email_verification(
+    payload: OtpVerifyRequest,
+    user: ActiveUserDep,
+    verification: VerificationServiceDep,
+    background: BackgroundTasks,
+) -> APIResponse[CurrentUserResponse]:
+    """Confirm an email address from a mailed code."""
+    confirmed = await verification.confirm_verification(user, payload.code)
+    queue_email(
+        background,
+        EmailType.WELCOME,
+        Recipient(email=confirmed.email, name=confirmed.first_name, user_id=confirmed.id),
+    )
+    return success_response(
+        CurrentUserResponse.model_validate(confirmed), message="Email address confirmed."
+    )
+
+
+@router.post(
+    "/verify-email/resend",
+    response_model=APIResponse[OtpIssued],
+    summary="Resend the verification code",
+    description=(
+        "Issues a fresh verification code and invalidates any code already "
+        "outstanding, so a mailbox holding three codes has exactly one that "
+        "works.\n\n"
+        "Two limits apply, and they are deliberately kept in different places. "
+        "A **60-second cooldown** between requests lives in Redis. An "
+        "**hourly cap** is counted in the database, so it survives a cache "
+        "flush — the limit that actually protects somebody's inbox must not be "
+        "clearable by restarting Redis. Either returns 429, the cooldown with "
+        "a `Retry-After` header.\n\n"
+        "The code is never in the response, in any environment."
+    ),
+    responses=_UNAUTHORIZED | _TOO_MANY | {status.HTTP_409_CONFLICT: {"model": ErrorResponse}},
+)
+async def resend_verification_code(
+    user: ActiveUserDep,
+    verification: VerificationServiceDep,
+    background: BackgroundTasks,
+) -> APIResponse[OtpIssued]:
+    """Issue and send a fresh verification code."""
+    issued = await verification.issue_verification_code(user)
+    queue_email(
+        background,
+        EmailType.VERIFICATION_OTP,
+        Recipient(email=issued.email, name=user.first_name, user_id=user.id),
+        code=issued.code,
+    )
+    return success_response(
+        OtpIssued(
+            email=mask_email(issued.email),
+            purpose=OtpPurpose.EMAIL_VERIFICATION,
+            expires_in=issued.expires_in,
+            resend_after=issued.resend_after,
+        ),
+        message="A new verification code has been sent.",
     )
 
 

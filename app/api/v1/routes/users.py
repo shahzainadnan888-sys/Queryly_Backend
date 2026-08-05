@@ -11,9 +11,9 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, File, Path, Query, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, File, Path, Query, UploadFile, status
 
-from app.common.enums import UserRole
+from app.common.enums import EmailType, OtpPurpose, UserRole
 from app.core.constants import ALLOWED_IMAGE_TYPES, UPLOAD_CHUNK_SIZE, Tags
 from app.core.dependencies import (
     ActiveUserDep,
@@ -24,9 +24,16 @@ from app.core.dependencies import (
     TokenPayloadDep,
     TokenServiceDep,
     UserServiceDep,
+    VerificationServiceDep,
 )
 from app.core.exceptions import FileTooLargeError
 from app.schemas.auth import OperationResult
+from app.schemas.email import (
+    EmailChangeRequest,
+    EmailChangeStatus,
+    OtpIssued,
+    OtpVerifyRequest,
+)
 from app.schemas.response import APIResponse, ErrorResponse, ResponseSpec
 from app.schemas.user import (
     AccountInfoResponse,
@@ -36,13 +43,19 @@ from app.schemas.user import (
     UpdateUserRequest,
     UserResponse,
 )
+from app.services.email_dispatcher import Recipient
+from app.services.email_dispatcher import queue as queue_email
 from app.utils.response import paginated_response, success_response
+from app.utils.strings import mask_email
 
 router = APIRouter(prefix="/users", tags=[Tags.USERS.value])
 
 _UNAUTHORIZED: ResponseSpec = {status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse}}
 _FORBIDDEN: ResponseSpec = {status.HTTP_403_FORBIDDEN: {"model": ErrorResponse}}
 _NOT_FOUND: ResponseSpec = {status.HTTP_404_NOT_FOUND: {"model": ErrorResponse}}
+_CONFLICT: ResponseSpec = {status.HTTP_409_CONFLICT: {"model": ErrorResponse}}
+_TOO_MANY: ResponseSpec = {status.HTTP_429_TOO_MANY_REQUESTS: {"model": ErrorResponse}}
+_BAD_REQUEST: ResponseSpec = {status.HTTP_400_BAD_REQUEST: {"model": ErrorResponse}}
 _CONFLICT: ResponseSpec = {status.HTTP_409_CONFLICT: {"model": ErrorResponse}}
 _UNPROCESSABLE: ResponseSpec = {status.HTTP_422_UNPROCESSABLE_CONTENT: {"model": ErrorResponse}}
 _TOO_LARGE: ResponseSpec = {status.HTTP_413_CONTENT_TOO_LARGE: {"model": ErrorResponse}}
@@ -262,6 +275,142 @@ async def delete_my_profile_picture(
     """Remove the caller's profile picture."""
     return success_response(
         await users.remove_profile_picture(user), message="Profile picture removed."
+    )
+
+
+# ----------------------------------------------------------------------
+# Changing the email address
+# ----------------------------------------------------------------------
+@router.post(
+    "/me/email",
+    response_model=APIResponse[OtpIssued],
+    summary="Request an email-address change",
+    description=(
+        "Starts moving the signed-in account to a different email address.\n\n"
+        "**The account keeps its current address until the code is entered.** "
+        "A typo in the new address would otherwise lock somebody out of their "
+        "own account, since the confirmation would go somewhere they cannot "
+        "read. Until then the pending address is reported by `GET "
+        "/users/me/email`, and the change can be abandoned with `DELETE`.\n\n"
+        "The code goes to the **new** address: confirming an address means "
+        "proving you can read mail sent to it. It expires after 10 minutes, "
+        "and the same 60-second cooldown and hourly cap as the verification "
+        "code apply.\n\n"
+        "An address already registered to another account is refused with "
+        "`409` — the address has to be free at the moment the change is "
+        "requested, and is checked again when it completes."
+    ),
+    responses=_UNAUTHORIZED | _FORBIDDEN | _CONFLICT | _TOO_MANY | _BAD_REQUEST,
+)
+async def request_email_change(
+    payload: EmailChangeRequest,
+    user: ActiveUserDep,
+    verification: VerificationServiceDep,
+    background: BackgroundTasks,
+) -> APIResponse[OtpIssued]:
+    """Send a confirmation code to a new email address."""
+    issued = await verification.issue_email_change_code(user, payload.new_email)
+    queue_email(
+        background,
+        EmailType.EMAIL_CHANGE,
+        Recipient(email=issued.email, name=user.first_name, user_id=user.id),
+        code=issued.code,
+        current_email=user.email,
+    )
+    return success_response(
+        OtpIssued(
+            email=mask_email(issued.email),
+            purpose=OtpPurpose.EMAIL_CHANGE,
+            expires_in=issued.expires_in,
+            resend_after=issued.resend_after,
+        ),
+        message="A confirmation code has been sent to the new address.",
+    )
+
+
+@router.post(
+    "/me/email/confirm",
+    response_model=APIResponse[UserResponse],
+    summary="Confirm an email-address change",
+    description=(
+        "Completes the change using the code sent to the new address.\n\n"
+        "The address is checked for availability again here, not only when the "
+        "change was requested: ten minutes is long enough for somebody else to "
+        "register it, and the outstanding change is cancelled rather than "
+        "overwriting them.\n\n"
+        "**The old address is told the change happened.** Otherwise taking "
+        "over an account and moving it to another address leaves the owner "
+        "with no witness — the mailbox they would have been warned on is the "
+        "one that stops receiving anything.\n\n"
+        "The new address is treated as verified: it has just been proven, "
+        "which is more than the old flag ever established about it."
+    ),
+    responses=_UNAUTHORIZED | _FORBIDDEN | _CONFLICT | _BAD_REQUEST,
+)
+async def confirm_email_change(
+    payload: OtpVerifyRequest,
+    user: ActiveUserDep,
+    verification: VerificationServiceDep,
+    users: UserServiceDep,
+    background: BackgroundTasks,
+) -> APIResponse[UserResponse]:
+    """Move the account to its pending email address."""
+    previous = user.email
+    updated = await verification.confirm_email_change(user, payload.code)
+
+    queue_email(
+        background,
+        EmailType.EMAIL_CHANGED_NOTICE,
+        Recipient(email=previous, name=updated.first_name, user_id=updated.id),
+        new_email=mask_email(updated.email),
+    )
+    queue_email(
+        background,
+        EmailType.WELCOME,
+        Recipient(email=updated.email, name=updated.first_name, user_id=updated.id),
+    )
+    return success_response(
+        users.to_response(updated), message="Email address changed successfully."
+    )
+
+
+@router.get(
+    "/me/email",
+    response_model=APIResponse[EmailChangeStatus],
+    summary="Get my email-address change status",
+    description=(
+        "Reports the address currently on the account and the one awaiting "
+        "confirmation, if any. `pending_email` is `null` when no change is "
+        "outstanding."
+    ),
+    responses=_UNAUTHORIZED,
+)
+async def read_email_change_status(user: CurrentUserDep) -> APIResponse[EmailChangeStatus]:
+    """Report any outstanding address change."""
+    return success_response(
+        EmailChangeStatus(current_email=user.email, pending_email=user.pending_email),
+        message="Email status retrieved.",
+    )
+
+
+@router.delete(
+    "/me/email",
+    response_model=APIResponse[OperationResult],
+    summary="Cancel an email-address change",
+    description=(
+        "Abandons an outstanding change and invalidates its code. Safe to call "
+        "when nothing is outstanding."
+    ),
+    responses=_UNAUTHORIZED | _FORBIDDEN,
+)
+async def cancel_email_change(
+    user: ActiveUserDep, verification: VerificationServiceDep
+) -> APIResponse[OperationResult]:
+    """Abandon an outstanding address change."""
+    await verification.cancel_email_change(user)
+    return success_response(
+        OperationResult(detail="The pending email change was cancelled."),
+        message="Email change cancelled.",
     )
 
 
