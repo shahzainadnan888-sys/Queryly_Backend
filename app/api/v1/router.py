@@ -24,6 +24,7 @@ from app.api.v1.routes import (
     properties,
     root,
     search,
+    settings,
     support,
     system,
     users,
@@ -53,6 +54,7 @@ api_router.include_router(visits.router)
 api_router.include_router(support.router)
 api_router.include_router(company.router)
 
+api_router.include_router(settings.router)
 api_router.include_router(dashboard.router)
 api_router.include_router(admin.router)
 api_router.include_router(system.router)

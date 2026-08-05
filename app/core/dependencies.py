@@ -73,6 +73,7 @@ from app.services.business_ranking_service import BusinessRankingService
 from app.services.cache_service import CacheService
 from app.services.chat_service import ChatService
 from app.services.conversation_service import ConversationService
+from app.services.credential_service import CredentialService
 from app.services.dashboard_service import DashboardService
 from app.services.favorite_service import FavoriteService
 from app.services.geocoding_service import GeocodingService, ReverseGeocodingService
@@ -95,6 +96,7 @@ from app.services.search_cache_service import SearchCacheService
 from app.services.search_decision_service import SearchDecisionService
 from app.services.search_ranking_service import SearchRankingService
 from app.services.search_service import SearchService
+from app.services.settings_service import SettingsService
 from app.services.support_orchestrator import CustomerSupportOrchestrator
 from app.services.support_service import (
     ComplaintService,
@@ -382,15 +384,48 @@ TokenServiceDep = Annotated[TokenService, Depends(get_token_service)]
 """Token issuance and revocation service."""
 
 
+def get_credential_service(
+    refresh_tokens: RefreshTokenRepositoryDep,
+    password_resets: PasswordResetRepositoryDep,
+    verifications: VerificationRepositoryDep,
+    config: SettingsDep,
+) -> CredentialService:
+    """Build the durable credential service for the current request."""
+    return CredentialService(
+        refresh_tokens=refresh_tokens,
+        password_resets=password_resets,
+        verifications=verifications,
+        config=config,
+    )
+
+
+CredentialServiceDep = Annotated[CredentialService, Depends(get_credential_service)]
+"""Durable record of every long-lived credential issued to an account."""
+
+
 def get_auth_service(
-    users: UserRepositoryDep, tokens: TokenServiceDep, config: SettingsDep
+    users: UserRepositoryDep,
+    tokens: TokenServiceDep,
+    credentials: CredentialServiceDep,
+    config: SettingsDep,
 ) -> AuthService:
     """Build the authentication service for the current request."""
-    return AuthService(users=users, tokens=tokens, config=config)
+    return AuthService(users=users, tokens=tokens, credentials=credentials, config=config)
 
 
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 """Authentication and credential-management service."""
+
+
+def get_settings_service(
+    users: UserRepositoryDep, settings_repo: UserSettingsRepositoryDep, config: SettingsDep
+) -> SettingsService:
+    """Build the preferences service for the current request."""
+    return SettingsService(users=users, settings_repo=settings_repo, config=config)
+
+
+SettingsServiceDep = Annotated[SettingsService, Depends(get_settings_service)]
+"""Per-account preferences, onboarding state and the public app config."""
 
 
 def get_file_storage(config: SettingsDep) -> FileStorage:

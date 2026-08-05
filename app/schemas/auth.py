@@ -147,6 +147,53 @@ class PasswordResetIssued(BaseSchema):
     )
 
 
+class EmailVerificationIssued(BaseSchema):
+    """Outcome of asking for an email-verification link.
+
+    ``verification_token`` is populated only outside production, where no mail
+    transport is wired up yet.
+    """
+
+    email_sent: bool = Field(description="Whether a link was sent.")
+    already_verified: bool = Field(
+        description="`true` when the address was already confirmed and nothing was sent."
+    )
+    expires_in: int = Field(ge=0, description="Link lifetime in seconds.")
+    verification_token: str | None = Field(
+        default=None,
+        description="The token itself; returned only in non-production environments.",
+    )
+
+
+class VerifyEmailRequest(BaseSchema):
+    """Payload accepted when completing email verification."""
+
+    token: str = Field(min_length=1, description="Token from the verification link.")
+
+
+class PasswordChangeResult(BaseSchema):
+    """Outcome of changing or resetting a password."""
+
+    detail: str = Field(description="Human-readable description of what happened.")
+    sessions_revoked: int = Field(
+        ge=0,
+        description=(
+            "How many other sessions were ended. Changing a password signs "
+            "every other device out, so a compromised refresh token stops "
+            "working."
+        ),
+    )
+
+
+class SessionResponse(BaseSchema):
+    """One live sign-in session."""
+
+    id: UUID = Field(description="Session identifier.")
+    user_agent: str | None = Field(default=None, description="Client that opened it.")
+    created_at: datetime = Field(description="When it was opened, in UTC.")
+    expires_at: datetime = Field(description="When it expires, in UTC.")
+
+
 class OperationResult(BaseSchema):
     """Result of an action that has no resource to return."""
 
@@ -158,13 +205,17 @@ __all__ = [
     "AuthenticatedResponse",
     "ChangePasswordRequest",
     "CurrentUserResponse",
+    "EmailVerificationIssued",
     "ForgotPasswordRequest",
     "LoginRequest",
     "LogoutRequest",
     "OperationResult",
+    "PasswordChangeResult",
     "PasswordResetIssued",
     "RefreshTokenRequest",
     "RegisterRequest",
     "ResetPasswordRequest",
+    "SessionResponse",
     "TokenResponse",
+    "VerifyEmailRequest",
 ]

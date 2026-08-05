@@ -125,7 +125,13 @@ class Settings(BaseSettings):
     # External providers (wired in later milestones)
     # ------------------------------------------------------------------
     GROQ_API_KEY: str | None = None
-    SEARCH_API_KEY: str | None = None
+    #: Tavily credential. ``TAVILY_API_KEY`` is the name the provider itself
+    #: uses and the one a deployment is most likely to set; the neutral
+    #: spelling is kept so the search module never has to name its vendor.
+    SEARCH_API_KEY: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("SEARCH_API_KEY", "TAVILY_API_KEY"),
+    )
     MAP_PROVIDER: str = "openstreetmap"
     GEOCODING_PROVIDER: str = "nominatim"
     BUSINESS_SEARCH_PROVIDER: str = "overpass"
@@ -197,10 +203,31 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     # Media uploads
     # ------------------------------------------------------------------
-    MEDIA_ROOT: Path = BASE_DIR / "media"
+    #: Root of the local file store. ``UPLOAD_DIR`` is accepted as an alias so
+    #: a deployment can use either spelling.
+    MEDIA_ROOT: Path = Field(
+        default=BASE_DIR / "media",
+        validation_alias=AliasChoices("MEDIA_ROOT", "UPLOAD_DIR"),
+    )
     MEDIA_URL_PREFIX: str = "/media"
-    #: Largest profile picture accepted, in bytes.
+    #: Largest upload accepted, in bytes. ``MAX_UPLOAD_SIZE_MB`` is the more
+    #: natural thing to write in an environment file, so it is accepted too and
+    #: converted below — one setting, two ways to express it, no chance of the
+    #: two disagreeing.
     MAX_UPLOAD_SIZE_BYTES: int = Field(default=5 * 1024 * 1024, gt=0)
+    MAX_UPLOAD_SIZE_MB: int | None = Field(
+        default=None,
+        gt=0,
+        description="Convenience spelling; overrides MAX_UPLOAD_SIZE_BYTES when set.",
+    )
+
+    # ------------------------------------------------------------------
+    # Frontend
+    # ------------------------------------------------------------------
+    #: Base URL of the web client. Used to build the links mailed for a
+    #: password reset and an email confirmation, so it must be the address a
+    #: user's browser can actually reach — not the API's own origin.
+    FRONTEND_URL: str = "http://localhost:3000"
 
     # ------------------------------------------------------------------
     # Outbound HTTP defaults
@@ -347,6 +374,27 @@ class Settings(BaseSettings):
         """Ensure a URL prefix starts with, but does not end with, ``/``."""
         prefix = value if value.startswith("/") else f"/{value}"
         return prefix.rstrip("/")
+
+    @field_validator("FRONTEND_URL")
+    @classmethod
+    def _normalise_frontend_url(cls, value: str) -> str:
+        """Strip a trailing slash so links can be built by concatenation."""
+        return value.rstrip("/")
+
+    @model_validator(mode="after")
+    def _resolve_upload_limit(self) -> Settings:
+        """Fold ``MAX_UPLOAD_SIZE_MB`` into the byte limit when it is set.
+
+        Resolved once, here, so that every reader sees one number. Leaving both
+        live would let a deployment set megabytes and have the validator keep
+        enforcing the default byte count.
+
+        Returns:
+            The settings, with the byte limit reconciled.
+        """
+        if self.MAX_UPLOAD_SIZE_MB is not None:
+            object.__setattr__(self, "MAX_UPLOAD_SIZE_BYTES", self.MAX_UPLOAD_SIZE_MB * 1024 * 1024)
+        return self
 
     @computed_field  # type: ignore[prop-decorator]
     @property
