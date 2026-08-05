@@ -563,6 +563,24 @@ class ErrorCode(StrEnum):
     DUPLICATE_REQUEST = "duplicate_request"
     MAINTENANCE_FAILED = "maintenance_failed"
 
+    # Real estate and customer support
+    PROPERTY_NOT_FOUND = "property_not_found"
+    PROPERTY_UNAVAILABLE = "property_unavailable"
+    VISIT_NOT_FOUND = "visit_not_found"
+    VISIT_ALREADY_BOOKED = "visit_already_booked"
+    INVALID_VISIT_SLOT = "invalid_visit_slot"
+    TICKET_NOT_FOUND = "ticket_not_found"
+    TICKET_CLOSED = "ticket_closed"
+    REFUND_NOT_FOUND = "refund_not_found"
+    COMPLAINT_NOT_FOUND = "complaint_not_found"
+
+    # Platform features
+    NOTIFICATION_NOT_FOUND = "notification_not_found"
+    IMAGE_NOT_FOUND = "image_not_found"
+    IMAGE_GENERATION_FAILED = "image_generation_failed"
+    UNSUPPORTED_FILE_TYPE = "unsupported_file_type"
+    UPLOAD_NOT_FOUND = "upload_not_found"
+
 
 # ----------------------------------------------------------------------
 # Real estate

@@ -41,7 +41,7 @@ class WorkingHours:
         """Return the span as one human-readable line."""
         if self.is_closed:
             return f"{self.days}: Closed"
-        return f"{self.days}: {self.opens} – {self.closes}"
+        return f"{self.days}: {self.opens} - {self.closes}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,7 +111,7 @@ COMPANY_PROFILE: Final[CompanyProfile] = CompanyProfile(
         "Overseas Pakistani services",
     ),
     working_hours=(
-        WorkingHours(days="Monday – Friday", opens="09:00", closes="18:00"),
+        WorkingHours(days="Monday - Friday", opens="09:00", closes="18:00"),
         WorkingHours(days="Saturday", opens="10:00", closes="16:00"),
         WorkingHours(days="Sunday", opens=None, closes=None),
     ),

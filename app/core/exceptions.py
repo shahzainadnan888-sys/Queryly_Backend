@@ -425,6 +425,115 @@ class MaintenanceError(QuerylyError):
 
 
 # ----------------------------------------------------------------------
+# Real estate and customer support
+#
+# Every "not found" here is raised for a record that exists but belongs to
+# somebody else, as well as for one that does not exist at all. Answering 404
+# in both cases is deliberate: a 403 would confirm the identifier is real, and
+# an enumeration of other customers' tickets is not something to hand out.
+# ----------------------------------------------------------------------
+class PropertyNotFoundError(NotFoundError):
+    """The property does not exist."""
+
+    error_code = ErrorCode.PROPERTY_NOT_FOUND
+    message = "The requested property was not found."
+
+
+class PropertyUnavailableError(ConflictError):
+    """The property is no longer on the market."""
+
+    error_code = ErrorCode.PROPERTY_UNAVAILABLE
+    message = "This property is no longer available."
+
+
+class VisitNotFoundError(NotFoundError):
+    """The viewing does not exist, or belongs to another account."""
+
+    error_code = ErrorCode.VISIT_NOT_FOUND
+    message = "The requested visit was not found."
+
+
+class VisitAlreadyBookedError(ConflictError):
+    """The account already holds an open viewing for this property."""
+
+    error_code = ErrorCode.VISIT_ALREADY_BOOKED
+    message = "You already have a visit booked for this property."
+
+
+class InvalidVisitSlotError(ValidationFailedError):
+    """The requested slot falls outside the bookable window."""
+
+    error_code = ErrorCode.INVALID_VISIT_SLOT
+    message = "The requested visit time is not available."
+
+
+class TicketNotFoundError(NotFoundError):
+    """The ticket does not exist, or belongs to another account."""
+
+    error_code = ErrorCode.TICKET_NOT_FOUND
+    message = "The requested support ticket was not found."
+
+
+class TicketClosedError(ConflictError):
+    """The ticket has been resolved and no longer accepts changes."""
+
+    error_code = ErrorCode.TICKET_CLOSED
+    message = "This support ticket is already closed."
+
+
+class ComplaintNotFoundError(NotFoundError):
+    """The complaint does not exist, or belongs to another account."""
+
+    error_code = ErrorCode.COMPLAINT_NOT_FOUND
+    message = "The requested complaint was not found."
+
+
+class RefundNotFoundError(NotFoundError):
+    """The refund request does not exist, or belongs to another account."""
+
+    error_code = ErrorCode.REFUND_NOT_FOUND
+    message = "The requested refund was not found."
+
+
+# ----------------------------------------------------------------------
+# Platform features
+# ----------------------------------------------------------------------
+class NotificationNotFoundError(NotFoundError):
+    """The notification does not exist, or belongs to another account."""
+
+    error_code = ErrorCode.NOTIFICATION_NOT_FOUND
+    message = "The requested notification was not found."
+
+
+class ImageNotFoundError(NotFoundError):
+    """The generated image does not exist, or belongs to another account."""
+
+    error_code = ErrorCode.IMAGE_NOT_FOUND
+    message = "The requested image was not found."
+
+
+class ImageGenerationError(ExternalServiceError):
+    """The image provider rejected the request or failed to answer it."""
+
+    error_code = ErrorCode.IMAGE_GENERATION_FAILED
+    message = "The image could not be generated."
+
+
+class UnsupportedFileTypeError(ValidationFailedError):
+    """The uploaded file is not a format this endpoint accepts."""
+
+    error_code = ErrorCode.UNSUPPORTED_FILE_TYPE
+    message = "This file type is not supported."
+
+
+class UploadNotFoundError(NotFoundError):
+    """The stored file does not exist, or belongs to another account."""
+
+    error_code = ErrorCode.UPLOAD_NOT_FOUND
+    message = "The requested file was not found."
+
+
+# ----------------------------------------------------------------------
 # Envelope helpers
 # ----------------------------------------------------------------------
 def error_response(exc: QuerylyError) -> JSONResponse:
@@ -624,6 +733,7 @@ __all__ = [
     "AuthenticationError",
     "BadRequestError",
     "CacheError",
+    "ComplaintNotFoundError",
     "ConflictError",
     "ConversationNotFoundError",
     "DatabaseError",
@@ -635,10 +745,13 @@ __all__ = [
     "GeocodingError",
     "GeocodingRateLimitError",
     "GeocodingTimeoutError",
+    "ImageGenerationError",
+    "ImageNotFoundError",
     "InactiveUserError",
     "InvalidCredentialsError",
     "InvalidImageError",
     "InvalidTokenError",
+    "InvalidVisitSlotError",
     "LocationNotFoundError",
     "LocationRequiredError",
     "MaintenanceError",
@@ -646,21 +759,31 @@ __all__ = [
     "NoPlacesFoundError",
     "NoSearchResultsError",
     "NotFoundError",
+    "NotificationNotFoundError",
     "PlacesError",
     "PlacesTimeoutError",
+    "PropertyNotFoundError",
+    "PropertyUnavailableError",
     "QuerylyError",
     "RateLimitError",
+    "RefundNotFoundError",
     "RevokedTokenError",
     "SearchProviderError",
     "SearchRateLimitError",
     "SearchTimeoutError",
     "SearchUnavailableError",
     "ServiceUnavailableError",
+    "TicketClosedError",
+    "TicketNotFoundError",
     "TooManyRequestsError",
     "UnauthorizedError",
+    "UnsupportedFileTypeError",
+    "UploadNotFoundError",
     "UserAlreadyExistsError",
     "UserNotFoundError",
     "ValidationFailedError",
+    "VisitAlreadyBookedError",
+    "VisitNotFoundError",
     "WeakPasswordError",
     "error_response",
     "register_exception_handlers",
