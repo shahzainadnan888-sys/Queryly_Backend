@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Path, Query, Request, status
 from fastapi.responses import StreamingResponse
 
+from app.common.enums import MessageRole
 from app.core.constants import SSE_DONE_SENTINEL, SSE_MEDIA_TYPE, CacheNamespace, CacheScope, Tags
 from app.core.database import SessionFactory
 from app.core.dependencies import (
@@ -22,7 +24,9 @@ from app.core.dependencies import (
     PaginationDep,
     PromptBuilderDep,
     RequestQueueServiceDep,
+    RevisionServiceDep,
     SessionFactoryDep,
+    UsageServiceDep,
 )
 from app.core.exceptions import QuerylyError
 from app.core.logging import get_logger
@@ -38,11 +42,19 @@ from app.schemas.chat import (
     ConversationResponse,
     ConversationStateRequest,
     ConversationStats,
+    CreateConversationRequest,
     DeletionResult,
     RenameConversationRequest,
     TokenUsageResponse,
+    UsageSummaryResponse,
 )
-from app.schemas.response import APIResponse, ErrorResponse, ResponseSpec
+from app.schemas.message import (
+    EditMessageRequest,
+    MessageResponse,
+    MessageSearchHit,
+    RegenerateRequest,
+)
+from app.schemas.response import APIResponse, ErrorResponse, ResponseSpec, error_responses
 from app.services.cache_service import CacheService
 from app.services.chat_service import ChatService
 from app.services.conversation_service import ConversationService
@@ -50,6 +62,7 @@ from app.services.groq_service import GroqService
 from app.services.message_service import MessageService
 from app.services.metrics_service import metrics
 from app.services.prompts import SystemPromptBuilder
+from app.utils.datetime_utils import utc_now
 from app.utils.response import paginated_response, success_response
 from app.utils.sse import sse_error, sse_event, sse_sentinel
 
@@ -251,6 +264,37 @@ async def _event_stream(
 # ----------------------------------------------------------------------
 # Conversations
 # ----------------------------------------------------------------------
+@router.post(
+    "/conversations",
+    response_model=APIResponse[ConversationResponse],
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a conversation",
+    description=(
+        "Opens an empty conversation and returns it.\n\n"
+        "Most clients do not need this: sending a message without a "
+        "`conversation_id` creates one and titles it from the message, in a "
+        "single round trip. Use this when the thread must exist before the "
+        "user has typed anything — a new-chat screen that needs somewhere to "
+        "attach a file, for instance.\n\n"
+        "An empty conversation is swept away by the retention job if nothing "
+        "is ever said in it, so an abandoned one does not linger in the "
+        "sidebar."
+    ),
+    responses=_UNAUTHORIZED,
+)
+async def create_conversation(
+    user: ActiveUserDep,
+    conversations: ConversationServiceDep,
+    payload: CreateConversationRequest | None = None,
+) -> APIResponse[ConversationResponse]:
+    """Open an empty conversation for the caller."""
+    conversation = await conversations.create(user.id, title=payload.title if payload else None)
+    return success_response(
+        conversations.to_response(conversation, message_count=0),
+        message="Conversation created.",
+    )
+
+
 @router.get(
     "/conversations",
     response_model=APIResponse[list[ConversationResponse]],
@@ -486,14 +530,17 @@ async def restore_conversation(
 @router.put(
     "/conversations/{conversation_id}/pin",
     response_model=APIResponse[ConversationResponse],
-    summary="Pin or unpin a conversation",
+    summary="Set the pinned state",
     description=(
+        "Pins or unpins a conversation according to the `pinned` field. "
+        "`POST .../pin` and `POST .../unpin` do the same thing without a body "
+        "and are usually easier to call.\n\n"
         "Pinned conversations sort above everything else in the listing, "
         "whatever their last activity. Archiving a thread unpins it."
     ),
     responses=_UNAUTHORIZED | _NOT_FOUND,
 )
-async def pin_conversation(
+async def set_conversation_pinned(
     conversation_id: ConversationIdPath,
     payload: ConversationStateRequest,
     user: ActiveUserDep,
@@ -506,6 +553,53 @@ async def pin_conversation(
     return success_response(
         conversations.to_response(conversation, message_count=count),
         message="Conversation pinned." if payload.pinned else "Conversation unpinned.",
+    )
+
+
+@router.post(
+    "/conversations/{conversation_id}/pin",
+    response_model=APIResponse[ConversationResponse],
+    summary="Pin a conversation",
+    description=(
+        "Pins a conversation to the top of the listing, whatever its last "
+        "activity. Archiving a thread unpins it."
+    ),
+    responses=_UNAUTHORIZED | _NOT_FOUND,
+)
+async def pin_conversation(
+    conversation_id: ConversationIdPath,
+    user: ActiveUserDep,
+    conversations: ConversationServiceDep,
+    messages: MessageServiceDep,
+) -> APIResponse[ConversationResponse]:
+    """Pin one of the caller's conversations."""
+    conversation = await conversations.set_pinned(conversation_id, user.id, pinned=True)
+    count = await messages.messages.count_for_conversation(conversation.id)
+    return success_response(
+        conversations.to_response(conversation, message_count=count),
+        message="Conversation pinned.",
+    )
+
+
+@router.post(
+    "/conversations/{conversation_id}/unpin",
+    response_model=APIResponse[ConversationResponse],
+    summary="Unpin a conversation",
+    description="Returns a pinned conversation to the normal activity ordering.",
+    responses=_UNAUTHORIZED | _NOT_FOUND,
+)
+async def unpin_conversation(
+    conversation_id: ConversationIdPath,
+    user: ActiveUserDep,
+    conversations: ConversationServiceDep,
+    messages: MessageServiceDep,
+) -> APIResponse[ConversationResponse]:
+    """Unpin one of the caller's conversations."""
+    conversation = await conversations.set_pinned(conversation_id, user.id, pinned=False)
+    count = await messages.messages.count_for_conversation(conversation.id)
+    return success_response(
+        conversations.to_response(conversation, message_count=count),
+        message="Conversation unpinned.",
     )
 
 
@@ -546,6 +640,198 @@ async def delete_all_conversations(
     return success_response(
         DeletionResult(deleted=removed),
         message=f"Deleted {removed} conversation(s).",
+    )
+
+
+# ----------------------------------------------------------------------
+# Messages
+# ----------------------------------------------------------------------
+@router.get(
+    "/messages/{conversation_id}",
+    response_model=APIResponse[list[MessageResponse]],
+    summary="Read a transcript",
+    description=(
+        "Returns a page of one conversation's messages, **oldest first** — a "
+        "transcript is read top to bottom, which is the opposite of the "
+        "newest-first ordering used elsewhere.\n\n"
+        "Each message carries its Markdown body, the model and latency for an "
+        "assistant reply, any attachments, and its revision history: `edited` "
+        "with `previous_versions` when the body was rewritten, and "
+        "`superseded_by_id` when a newer generation replaced it.\n\n"
+        "A client that wants only the current thread should skip messages "
+        "carrying `superseded_by_id`; one offering "
+        "“show other attempts” keeps them."
+    ),
+    responses=_UNAUTHORIZED | _NOT_FOUND,
+)
+async def list_messages(
+    conversation_id: ConversationIdPath,
+    user: ActiveUserDep,
+    conversations: ConversationServiceDep,
+    messages: MessageServiceDep,
+    pagination: PaginationDep,
+) -> APIResponse[list[MessageResponse]]:
+    """Return a page of a conversation's transcript."""
+    await conversations.get_owned(conversation_id, user.id)
+    page = await messages.paginate(conversation_id, pagination)
+    return paginated_response(
+        [messages.to_response(message) for message in page.items],
+        page=page.pagination.page,
+        page_size=page.pagination.page_size,
+        total_items=page.pagination.total_items,
+        message="Messages retrieved.",
+    )
+
+
+@router.patch(
+    "/messages/{message_id}",
+    response_model=APIResponse[ChatResponse],
+    summary="Edit a message and re-answer",
+    description=(
+        "Rewrites one of the signed-in user's own messages and produces a new "
+        "reply to it.\n\n"
+        "**Nothing is deleted.** The original body is kept in the message's "
+        "`previous_versions`, and every assistant reply that followed is "
+        "marked with `superseded_by_id` pointing at the new one — those "
+        "replies answered a question that was never asked in that form.\n\n"
+        "The prompt is rebuilt from the thread up to and including the edited "
+        "message, so a superseded reply never conditions its own replacement.\n\n"
+        "Only messages you wrote can be edited; an assistant reply is "
+        "regenerated instead, and asking to edit one returns a 400."
+    ),
+    responses=_UNAUTHORIZED | _NOT_FOUND | error_responses(status.HTTP_400_BAD_REQUEST),
+)
+async def edit_message(
+    message_id: Annotated[uuid.UUID, Path(description="Message identifier.")],
+    payload: EditMessageRequest,
+    user: ActiveUserDep,
+    revisions: RevisionServiceDep,
+    chat: ChatServiceDep,
+) -> APIResponse[ChatResponse]:
+    """Rewrite one of the caller's messages and re-answer it."""
+    target = await revisions.prepare_edit(
+        message_id=message_id, user_id=user.id, content=payload.content
+    )
+    result = await chat.rerun(
+        user,
+        target,
+        model=payload.model,
+        temperature=payload.temperature,
+        max_tokens=payload.max_tokens,
+    )
+    return success_response(result, message="Message edited and re-answered.")
+
+
+@router.post(
+    "/messages/{conversation_id}/regenerate",
+    response_model=APIResponse[ChatResponse],
+    summary="Regenerate the last reply",
+    description=(
+        "Answers the most recent question again and returns the new reply.\n\n"
+        "**The previous reply is kept**, marked with `superseded_by_id` "
+        "pointing at the replacement, so a user can compare the two — which is "
+        "usually why they regenerated in the first place.\n\n"
+        "Raise `temperature` to get a genuinely different answer: at zero the "
+        "model will mostly repeat itself.\n\n"
+        "A conversation with no assistant reply yet returns a 409."
+    ),
+    responses=_UNAUTHORIZED | _NOT_FOUND | error_responses(status.HTTP_409_CONFLICT),
+)
+async def regenerate_reply(
+    conversation_id: ConversationIdPath,
+    user: ActiveUserDep,
+    revisions: RevisionServiceDep,
+    chat: ChatServiceDep,
+    payload: RegenerateRequest | None = None,
+) -> APIResponse[ChatResponse]:
+    """Produce a fresh reply to the caller's most recent question."""
+    options = payload or RegenerateRequest()
+    target = await revisions.prepare_regeneration(conversation_id=conversation_id, user_id=user.id)
+    result = await chat.rerun(
+        user,
+        target,
+        model=options.model,
+        temperature=options.temperature,
+        max_tokens=options.max_tokens,
+    )
+    return success_response(result, message="Reply regenerated.")
+
+
+@router.get(
+    "/search",
+    response_model=APIResponse[list[MessageSearchHit]],
+    summary="Search my chats",
+    description=(
+        "Searches the signed-in user's messages, newest first, with pagination "
+        "metadata in `meta.pagination`.\n\n"
+        "Matching is case-insensitive and partial, over message bodies **and "
+        "conversation titles** — someone searching `apartment` expects the "
+        "thread they named “Apartment search” whether or not the word "
+        "appears in a message.\n\n"
+        "Each hit carries the conversation it belongs to, so a result list can "
+        "be rendered without a lookup per row. Narrow with `conversation_id` "
+        "or `role`."
+    ),
+    responses=_UNAUTHORIZED,
+)
+async def search_messages(
+    q: Annotated[str, Query(min_length=1, max_length=200, description="Free-text term.")],
+    user: ActiveUserDep,
+    messages: MessageServiceDep,
+    pagination: PaginationDep,
+    conversation_id: Annotated[
+        uuid.UUID | None, Query(description="Restrict to one conversation.")
+    ] = None,
+    role: Annotated[MessageRole | None, Query(description="Restrict to one author.")] = None,
+) -> APIResponse[list[MessageSearchHit]]:
+    """Search the caller's messages."""
+    page = await messages.search_for_user(
+        user.id, q, pagination, conversation_id=conversation_id, role=role
+    )
+    return paginated_response(
+        [
+            MessageSearchHit(
+                message=messages.to_response(message),
+                conversation_id=conversation.id,
+                conversation_title=conversation.title,
+            )
+            for message, conversation in page.items
+        ],
+        page=page.pagination.page,
+        page_size=page.pagination.page_size,
+        total_items=page.pagination.total_items,
+        message="Search completed.",
+    )
+
+
+@router.get(
+    "/usage",
+    response_model=APIResponse[UsageSummaryResponse],
+    summary="My model usage",
+    description=(
+        "Returns what the signed-in user has consumed: prompt, completion and "
+        "total tokens, how many completions were run, an estimated cost in "
+        "USD, and a per-model breakdown.\n\n"
+        "Pass `days` to restrict the window to the last N days.\n\n"
+        "**The cost is an estimate.** It is computed from configured "
+        "per-million-token rates, which change without notice; the provider's "
+        "own invoice is the only authority. It is here to show a user roughly "
+        "what they are using, not to bill them."
+    ),
+    responses=_UNAUTHORIZED,
+)
+async def usage_summary(
+    user: ActiveUserDep,
+    usage: UsageServiceDep,
+    days: Annotated[
+        int | None, Query(ge=1, le=365, description="Restrict to the last N days.")
+    ] = None,
+) -> APIResponse[UsageSummaryResponse]:
+    """Return the caller's model usage."""
+    since = utc_now() - timedelta(days=days) if days else None
+    summary = await usage.summary(user.id, since=since)
+    return success_response(
+        UsageSummaryResponse.model_validate(summary), message="Usage retrieved."
     )
 
 

@@ -92,6 +92,7 @@ from app.services.prompts import SystemPromptBuilder, get_prompt_builder
 from app.services.property_service import PropertyService
 from app.services.recommendation_service import RecommendationService
 from app.services.request_queue_service import RequestQueueService
+from app.services.revision_service import RevisionService
 from app.services.search_cache_service import SearchCacheService
 from app.services.search_decision_service import SearchDecisionService
 from app.services.search_ranking_service import SearchRankingService
@@ -105,6 +106,7 @@ from app.services.support_service import (
 )
 from app.services.tavily_service import TavilyService, get_tavily_service
 from app.services.token_service import TokenService
+from app.services.usage_service import UsageService
 from app.services.user_service import UserService
 from app.services.visit_service import VisitService
 
@@ -492,11 +494,35 @@ MessageServiceDep = Annotated[MessageService, Depends(get_message_service)]
 """Message persistence service."""
 
 
+def get_usage_service(usage: AIUsageRepositoryDep, config: SettingsDep) -> UsageService:
+    """Build the model-usage ledger for the current request."""
+    return UsageService(usage, config=config)
+
+
+UsageServiceDep = Annotated[UsageService, Depends(get_usage_service)]
+"""Records and reports what the AI provider was asked to do."""
+
+
+def get_revision_service(
+    messages: MessageRepositoryDep,
+    conversations: ConversationServiceDep,
+    config: SettingsDep,
+) -> RevisionService:
+    """Build the edit/regeneration service for the current request."""
+    return RevisionService(messages=messages, conversations=conversations, config=config)
+
+
+RevisionServiceDep = Annotated[RevisionService, Depends(get_revision_service)]
+"""Prepares a thread for a re-run and records what was replaced."""
+
+
 def get_chat_service(
     conversations: ConversationServiceDep,
     messages: MessageServiceDep,
     groq: GroqServiceDep,
     prompts: PromptBuilderDep,
+    usage: UsageServiceDep,
+    revisions: RevisionServiceDep,
     config: SettingsDep,
 ) -> ChatService:
     """Build the chat orchestration service for the current request."""
@@ -505,6 +531,8 @@ def get_chat_service(
         messages=messages,
         groq=groq,
         prompts=prompts,
+        usage=usage,
+        revisions=revisions,
         config=config,
     )
 

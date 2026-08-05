@@ -34,6 +34,8 @@ from app.services.conversation_service import ConversationService
 from app.services.groq_service import ChatMessage, GroqService
 from app.services.message_service import MessageService
 from app.services.prompts import PromptContext, SystemPromptBuilder
+from app.services.revision_service import RevisionService, RevisionTarget
+from app.services.usage_service import UsageService
 from app.utils.datetime_utils import utc_now
 from app.utils.tokens import TokenUsage, estimate_tokens
 
@@ -70,6 +72,8 @@ class ChatService(BaseService):
         messages: MessageService,
         groq: GroqService,
         prompts: SystemPromptBuilder,
+        usage: UsageService | None = None,
+        revisions: RevisionService | None = None,
         config: Settings | None = None,
     ) -> None:
         """Bind the service to its collaborators.
@@ -79,6 +83,11 @@ class ChatService(BaseService):
             messages: Message persistence and transcript reading.
             groq: The AI provider client.
             prompts: Builder assembling the system prompt.
+            usage: Ledger the turn's consumption is written to. Optional: a
+                turn must not fail because accounting is unavailable, so a
+                service built without one still completes, just unbilled.
+            revisions: Service handling edits and regeneration. Required only
+                by :meth:`rerun`.
             config: Settings instance. Defaults to the global singleton.
         """
         super().__init__(session=conversations.session, config=config)
@@ -86,6 +95,8 @@ class ChatService(BaseService):
         self.messages = messages
         self.groq = groq
         self.prompts = prompts
+        self.usage = usage
+        self.revisions = revisions
 
     # ------------------------------------------------------------------
     # Blocking turn
@@ -119,7 +130,9 @@ class ChatService(BaseService):
             max_tokens=request.max_tokens,
         )
         usage = completion.usage
-        reply = await self._persist_reply(turn, completion.content, usage, completion.model)
+        reply = await self._persist_reply(
+            turn, completion.content, usage, completion.model, latency_ms=completion.latency_ms
+        )
 
         self.log.info(
             "Chat turn done (conversation={}, model={}, total_tokens={}, latency={:.0f}ms)",
@@ -207,7 +220,7 @@ class ChatService(BaseService):
         latency_ms = round((time.perf_counter() - started) * 1000, 2)
         answer = "".join(collected)
         if answer:
-            reply = await self._persist_reply(turn, answer, usage, model)
+            reply = await self._persist_reply(turn, answer, usage, model, latency_ms=latency_ms)
         else:
             reply = None
 
@@ -288,7 +301,13 @@ class ChatService(BaseService):
         )
 
     async def _persist_reply(
-        self, turn: ChatTurn, content: str, usage: TokenUsage, model: str
+        self,
+        turn: ChatTurn,
+        content: str,
+        usage: TokenUsage,
+        model: str,
+        *,
+        latency_ms: float | None = None,
     ) -> Message:
         """Store the assistant's reply and bill its usage to the conversation.
 
@@ -297,13 +316,18 @@ class ChatService(BaseService):
             content: The reply text.
             usage: Tokens consumed by the exchange.
             model: Model that produced the reply.
+            latency_ms: How long the provider took, for the ledger.
 
         Returns:
             The persisted reply.
         """
         completion_tokens = usage.completion_tokens or estimate_tokens(content)
         reply = await self.messages.add_assistant_message(
-            turn.conversation.id, content, token_count=completion_tokens
+            turn.conversation.id,
+            content,
+            token_count=completion_tokens,
+            latency_ms=int(latency_ms) if latency_ms is not None else None,
+            model=model,
         )
         await self.conversations.record_exchange(
             turn.conversation,
@@ -312,7 +336,133 @@ class ChatService(BaseService):
             model=model,
             when=utc_now(),
         )
+        await self._record_usage(turn, usage, model, latency_ms=latency_ms)
         return reply
+
+    async def _record_usage(
+        self,
+        turn: ChatTurn,
+        usage: TokenUsage,
+        model: str,
+        *,
+        latency_ms: float | None,
+    ) -> None:
+        """Write the turn to the usage ledger, tolerating a failure.
+
+        Accounting must never fail a turn the user already paid for in
+        latency: the reply is persisted by this point, and losing a ledger row
+        understates a total, whereas raising here would lose the answer.
+
+        Args:
+            turn: The completed turn.
+            usage: Tokens consumed.
+            model: Model that served it.
+            latency_ms: How long the provider took.
+        """
+        if self.usage is None:
+            return
+        try:
+            await self.usage.record(
+                user_id=turn.conversation.user_id,
+                conversation_id=turn.conversation.id,
+                model=model,
+                usage=usage,
+                latency_ms=latency_ms,
+            )
+        except Exception:
+            self.log.opt(exception=True).warning(
+                "Could not record usage for conversation {}", turn.conversation.id
+            )
+
+    # ------------------------------------------------------------------
+    # Re-running a turn
+    # ------------------------------------------------------------------
+    async def rerun(
+        self,
+        user: User,
+        target: RevisionTarget,
+        *,
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        context: PromptContext | None = None,
+    ) -> ChatResponse:
+        """Answer a question again, replacing the reply that stood before.
+
+        Used by both editing and regeneration: the difference between them is
+        which message ends the prompt, and that has already been settled by
+        :class:`~app.services.revision_service.RevisionService`.
+
+        The prompt is rebuilt from the thread **up to and including** the target
+        message, so a superseded reply never conditions its own replacement —
+        feeding the old answer back in is the surest way to get it again.
+
+        Args:
+            user: The signed-in account.
+            target: The message to re-answer and the replies it retires.
+            model: Model override for this run.
+            temperature: Sampling temperature override.
+            max_tokens: Cap on the reply length.
+            context: Optional prompt context carrying extra grounding.
+
+        Returns:
+            The new reply, with the turn's usage.
+
+        Raises:
+            AIUnavailableError: If no AI provider is configured.
+            RuntimeError: If the service was built without a revision service.
+        """
+        if not self.groq.is_available:
+            raise AIUnavailableError()
+        if self.revisions is None:
+            raise RuntimeError("ChatService was created without a revision service.")
+
+        history = await self.messages.context_window(
+            target.conversation.id, until=target.message.created_at
+        )
+        prompt_context = context or PromptContext(user=user)
+        prompt_context.user = prompt_context.user or user
+        prompt: list[ChatMessage] = [
+            self.prompts.as_message(prompt_context),
+            *history,
+        ]
+
+        turn = ChatTurn(
+            conversation=target.conversation,
+            user_message=target.message,
+            prompt=prompt,
+            created=False,
+            model=model or target.conversation.model or self.groq.default_model,
+        )
+
+        completion = await self.groq.complete(
+            turn.prompt, model=turn.model, temperature=temperature, max_tokens=max_tokens
+        )
+        reply = await self._persist_reply(
+            turn,
+            completion.content,
+            completion.usage,
+            completion.model,
+            latency_ms=completion.latency_ms,
+        )
+        await self.revisions.link_replacement(target.superseded, reply)
+
+        self.log.info(
+            "Re-ran turn in conversation {} ({} reply(ies) superseded)",
+            target.conversation.id,
+            len(target.superseded),
+        )
+        return ChatResponse(
+            conversation_id=target.conversation.id,
+            title=target.conversation.title,
+            message=self.messages.to_response(reply),
+            user_message=self.messages.to_response(target.message),
+            model=completion.model,
+            usage=TokenUsageResponse(**completion.usage.as_dict()),
+            finish_reason=completion.finish_reason,
+            latency_ms=completion.latency_ms,
+            created=False,
+        )
 
     # ------------------------------------------------------------------
     # Diagnostics

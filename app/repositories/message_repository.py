@@ -6,13 +6,19 @@ import uuid
 from collections.abc import Sequence
 from typing import Any, ClassVar
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from app.common.enums import MessageRole
 from app.models.conversation import Conversation
 from app.models.message import Message
 from app.repositories.base import BaseRepository
 from app.schemas.pagination import Page, PaginationParams
+from app.utils.pagination import apply_pagination
+
+
+def _escape_like(value: str) -> str:
+    """Escape ``LIKE`` wildcards so user input matches literally."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 class MessageRepository(BaseRepository[Message]):
@@ -33,6 +39,123 @@ class MessageRepository(BaseRepository[Message]):
         "created_at",
     }
     default_order_desc: ClassVar[bool] = False
+
+    async def get_owned(self, message_id: uuid.UUID, user_id: uuid.UUID) -> Message | None:
+        """Return a message only when the caller owns its conversation.
+
+        Ownership lives on the conversation, not the message, so it is settled
+        with a join rather than a second query — and expressed in the ``WHERE``
+        clause rather than checked afterwards, so a caller cannot forget it.
+
+        Args:
+            message_id: Message to load.
+            user_id: Account that must own the containing conversation.
+
+        Returns:
+            The message, or ``None``.
+        """
+        result = await self.session.execute(
+            select(Message)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(Message.id == message_id, Conversation.user_id == user_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def search_for_user(
+        self,
+        user_id: uuid.UUID,
+        term: str,
+        params: PaginationParams,
+        *,
+        conversation_id: uuid.UUID | None = None,
+        role: MessageRole | None = None,
+    ) -> Page[tuple[Message, Conversation]]:
+        """Search a user's messages, returning each with its conversation.
+
+        The conversation comes back alongside the message because a search hit
+        is meaningless without the thread it belongs to — returning bare
+        messages would force the caller into one lookup per row.
+
+        Matching is case-insensitive and partial, over message bodies *and*
+        conversation titles: a user searching "apartment" expects the thread
+        they named "Apartment search" whether or not the word appears in a
+        message.
+
+        Args:
+            user_id: Account whose messages are searched.
+            term: Free-text term.
+            params: Validated pagination parameters.
+            conversation_id: Restrict to one thread.
+            role: Restrict to one author.
+
+        Returns:
+            A page of message/conversation pairs, newest first.
+        """
+        pattern = f"%{_escape_like(term.strip())}%"
+        statement = (
+            select(Message, Conversation)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                Conversation.user_id == user_id,
+                or_(Message.content.ilike(pattern), Conversation.title.ilike(pattern)),
+            )
+        )
+        if conversation_id is not None:
+            statement = statement.where(Message.conversation_id == conversation_id)
+        if role is not None:
+            statement = statement.where(Message.role == role)
+
+        total = await self._count_for(statement)
+        page = apply_pagination(statement.order_by(Message.created_at.desc()), params)
+        rows = (await self.session.execute(page)).all()
+        return Page.create(
+            [(message, conversation) for message, conversation in rows],
+            page=params.page,
+            page_size=params.page_size,
+            total_items=total,
+        )
+
+    async def latest_assistant(self, conversation_id: uuid.UUID) -> Message | None:
+        """Return the most recent assistant reply in a thread.
+
+        Args:
+            conversation_id: Thread to inspect.
+
+        Returns:
+            The newest assistant message, or ``None`` when there is none.
+        """
+        result = await self.session.execute(
+            select(Message)
+            .where(
+                Message.conversation_id == conversation_id,
+                Message.role == MessageRole.ASSISTANT,
+            )
+            .order_by(Message.created_at.desc())
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
+    async def list_after(self, message: Message) -> Sequence[Message]:
+        """Return the messages that follow one in its thread.
+
+        Used when a turn is rewritten: everything after the edited message is
+        no longer a reply to what was actually said.
+
+        Args:
+            message: The message to read forward from, exclusive.
+
+        Returns:
+            The following messages, oldest first.
+        """
+        result = await self.session.execute(
+            select(Message)
+            .where(
+                Message.conversation_id == message.conversation_id,
+                Message.created_at > message.created_at,
+            )
+            .order_by(Message.created_at.asc())
+        )
+        return result.scalars().all()
 
     async def list_for_conversation(
         self,
@@ -103,14 +226,22 @@ class MessageRepository(BaseRepository[Message]):
         role: MessageRole,
         content: str,
         token_count: int = 0,
+        latency_ms: int | None = None,
+        model: str | None = None,
+        attachments: Sequence[dict[str, Any]] | None = None,
+        payload: dict[str, Any] | None = None,
     ) -> Message:
         """Append a message to a conversation.
 
         Args:
             conversation_id: Target conversation.
             role: Author of the message.
-            content: Message body.
+            content: Message body, as Markdown.
             token_count: Tokens attributed to the message.
+            latency_ms: How long the provider took, on an assistant reply.
+            model: Model that produced it, on an assistant reply.
+            attachments: Attachment descriptors carried by the message.
+            payload: Structured context, exposed to the API as ``metadata``.
 
         Returns:
             The persisted message.
@@ -120,6 +251,10 @@ class MessageRepository(BaseRepository[Message]):
             role=role,
             content=content,
             token_count=token_count,
+            latency_ms=latency_ms,
+            model=model,
+            attachments=list(attachments or []),
+            payload=payload or {},
         )
 
     async def bulk_add(

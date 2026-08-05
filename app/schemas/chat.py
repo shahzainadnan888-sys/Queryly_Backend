@@ -120,6 +120,19 @@ class ConversationListResponse(BaseSchema):
     total: int = Field(ge=0, description="Total number of conversations.")
 
 
+class CreateConversationRequest(BaseSchema):
+    """Payload accepted when opening an empty conversation."""
+
+    model_config = BaseSchema.model_config | {
+        "json_schema_extra": {"example": {"title": "Apartment search"}}
+    }
+
+    title: ConversationTitle | None = Field(
+        default=None,
+        description="Title for the thread; a placeholder is used when omitted.",
+    )
+
+
 class RenameConversationRequest(BaseSchema):
     """A new title for a conversation."""
 
@@ -204,6 +217,24 @@ class ChatStreamEvent(BaseSchema):
     message: str | None = Field(default=None, description="Present on `error` events.")
 
 
+class UsageSummaryResponse(BaseSchema):
+    """What an account has consumed from the AI provider.
+
+    ``estimated_cost`` is exactly that. It is computed from configured
+    per-million-token rates, which change without notice, and the provider's
+    own invoice is the only authority.
+    """
+
+    prompt_tokens: int = Field(ge=0, description="Tokens consumed by prompts.")
+    completion_tokens: int = Field(ge=0, description="Tokens produced by the model.")
+    total_tokens: int = Field(ge=0, description="Both combined.")
+    requests: int = Field(ge=0, description="Completions run.")
+    estimated_cost: float = Field(ge=0, description="Estimated cost in USD.")
+    by_model: dict[str, int] = Field(
+        default_factory=dict, description="Total tokens per model, heaviest first."
+    )
+
+
 class ConversationStats(BaseSchema):
     """Aggregate chat usage for the signed-in account."""
 
@@ -232,6 +263,7 @@ __all__ = [
     "ConversationResponse",
     "ConversationStateRequest",
     "ConversationStats",
+    "CreateConversationRequest",
     "DeletionResult",
     "RenameConversationRequest",
     "StreamDeltaEvent",
@@ -239,4 +271,5 @@ __all__ = [
     "StreamErrorEvent",
     "StreamStartEvent",
     "TokenUsageResponse",
+    "UsageSummaryResponse",
 ]
