@@ -7,11 +7,13 @@
   {{ ui.heading("This week on Queryly") }}
   {{ ui.para("Hi " ~ (name or "there") ~ ", here is what is new and worth a look" ~ (" in " ~ city if city else "") ~ ".") }}
 
+  {# Subscripted, not dotted: `section.items` resolves to the dict's own
+     .items() method in Jinja, not to the "items" key. #}
   {% for section in sections %}
-    {% if section.items %}
+    {% if section["items"] %}
       <div class="text" style="font-size:13px;font-weight:700;letter-spacing:0.8px;
-           text-transform:uppercase;color:#4f46e5;margin:22px 0 12px 0;">{{ section.title }}</div>
-      {% for item in section.items %}{{ ui.property_card(item) }}{% endfor %}
+           text-transform:uppercase;color:#4f46e5;margin:22px 0 12px 0;">{{ section["title"] }}</div>
+      {% for item in section["items"] %}{{ ui.property_card(item) }}{% endfor %}
     {% endif %}
   {% endfor %}
 
