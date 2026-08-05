@@ -1,311 +1,231 @@
 # Queryly Backend API Documentation
 
-**Version 1.0.0 · API `v1` · Single source of truth for frontend–backend integration**
+**Version 1.0.0 · API `v1`**
 
-This document describes every endpoint the Queryly backend exposes, the exact shape of every
-request and response, and the conventions that apply across the whole API. It is generated from
-and verified against the running service's OpenAPI document (`GET /openapi.json`, 61 paths /
-77 operations) and the live responses of a running instance. Nothing here is aspirational: if it
-is in this document, it exists in the backend today.
+> This document describes **only what is implemented**. Every endpoint, field, enum value and
+> example below was extracted from the live OpenAPI schema of a running server and verified
+> against real responses. If something is not documented here, it does not exist in the backend.
 
----
-
-## Table of Contents
-
-- [1. Project Overview](#1-project-overview)
-- [2. Base URL](#2-base-url)
-- [3. API Version](#3-api-version)
-- [4. Authentication](#4-authentication)
-- [5. Request Format](#5-request-format)
-- [6. Response Format](#6-response-format)
-- [7. Error Response Format](#7-error-response-format)
-- [8. Status Codes](#8-status-codes)
-- [9. Rate Limits](#9-rate-limits)
-- [10. Pagination](#10-pagination)
-- [11. Filtering](#11-filtering)
-- [12. Sorting](#12-sorting)
-- [13. Search Parameters](#13-search-parameters)
-- [14. File Uploads](#14-file-uploads)
-- [15. Streaming Responses](#15-streaming-responses)
-- [16. Environment Variables Required by Frontend](#16-environment-variables-required-by-frontend)
-- [17. Endpoint Reference](#17-endpoint-reference)
-  - [17.1 Service & Meta](#171-service--meta)
-  - [17.2 Health](#172-health)
-  - [17.3 Authentication](#173-authentication)
-  - [17.4 Users](#174-users)
-  - [17.5 AI Chat](#175-ai-chat)
-  - [17.6 Web Search](#176-web-search)
-  - [17.7 Maps & Places](#177-maps--places)
-  - [17.8 Favourites](#178-favourites)
-  - [17.9 Dashboard](#179-dashboard)
-  - [17.10 Administration](#1710-administration)
-  - [17.11 Operations](#1711-operations)
-- [18. Streaming Integration Guide](#18-streaming-integration-guide)
-- [19. File Upload Integration Guide](#19-file-upload-integration-guide)
-- [20. Error Handling](#20-error-handling)
-- [21. Best Practices](#21-best-practices)
-- [22. Frontend Integration Checklist](#22-frontend-integration-checklist)
-- [23. TypeScript Interfaces](#23-typescript-interfaces)
-- [24. Enumerations](#24-enumerations)
+**106 endpoints across 21 tags.**
 
 ---
 
-## 1. Project Overview
+## Table of contents
 
-Queryly is an AI assistant platform with four product surfaces, all behind one HTTP API:
-
-| Surface | What it does | Upstream |
-| --- | --- | --- |
-| **AI Chat** | Multi-turn conversations with an LLM, streamed or buffered. Conversations are persisted, titled, pinned, archived and searchable. | Groq (`llama-3.3-70b-versatile`) |
-| **Web Search** | The assistant decides *for itself* whether a question needs the live web, searches when it does, ranks the sources and answers from them. | Tavily + Groq |
-| **Maps & Places** | Forward/reverse geocoding, free-text place search and nearby-business search across 34 categories. | OpenStreetMap (Nominatim + Overpass) |
-| **Account & Personalisation** | Accounts, profiles, avatars, favourites, search history, per-user dashboard, administration. | PostgreSQL + Redis |
-
-Cross-cutting behaviour the frontend must know about:
-
-- **Every response uses one envelope** — `{ success, message, data, meta }`. There are no bare payloads.
-- **Every response carries `meta.request_id`.** Log it; quote it in bug reports.
-- **Ownership is enforced by 404, not 403.** A resource that belongs to another account answers
-  `404 not_found` so identifiers cannot be probed. `403` means *your role* is insufficient.
-- **Graceful degradation.** If an upstream provider (Groq, Tavily, Nominatim, Overpass) is down,
-  the affected endpoints fail with a `5xx` and a specific error code; the rest of the API keeps working.
-- **Soft deletes.** Closing an account or disabling a user never destroys their data.
+| Section | Contents |
+| --- | --- |
+| [Overview](#overview) | What the service is, base URL, technology stack |
+| [Conventions](#conventions) | Headers, response envelope, pagination, errors, rate limits |
+| [Authentication](#authentication) | Registration, JWT, refresh rotation, sessions, flows |
+| **Modules** | |
+| [Authentication endpoints](#module--authentication) | 12 |
+| [Users](#module--users) | 8 |
+| [Settings, onboarding & app config](#module--settings-onboarding--app-config) | 5 |
+| [AI Chat](#module--ai-chat) | 19 |
+| [Web Search](#module--web-search) | 6 |
+| [Maps & Places](#module--maps--places) | 10 |
+| [Properties](#module--properties) | 5 |
+| [Property Visits](#module--property-visits) | 5 |
+| [Customer Support](#module--customer-support) | 11 |
+| [Company](#module--company) | 2 |
+| [Notifications](#module--notifications) | 6 |
+| [Activity](#module--activity) | 3 |
+| [Uploads](#module--uploads) | 3 |
+| [Image Generation](#module--image-generation) | 5 |
+| [Favourites](#module--favourites) | 7 |
+| [Dashboard](#module--dashboard) | 1 |
+| [Health & Meta](#module--health--meta) | 7 |
+| [Administration](#module--administration) | 13 |
+| [Operations](#module--operations) | 6 |
+| **Reference** | |
+| [Streaming (SSE)](#streaming-sse) | Chat and search streams, verified event traces |
+| [File uploads](#file-uploads) | Formats, limits, validation |
+| [Enumerations](#enumerations) | Every enum the API accepts or returns |
+| [Frontend integration guide](#frontend-integration-guide) | Flows and patterns |
+| [Project structure](#project-structure) | Backend layout |
+| [Changelog](#changelog) | |
 
 ---
 
-## 2. Base URL
+## Overview
+
+Queryly is an AI-powered customer-support and search platform. Its first business domain is
+**real estate** in Pakistan.
+
+| Area | What it does |
+| --- | --- |
+| **AI Chat** | Conversations backed by Groq — whole or streamed token by token — with message editing, reply regeneration and per-completion usage accounting |
+| **Web Search** | The assistant decides for itself whether a question needs the live web, searches through Tavily only when it does, and answers from cited sources |
+| **Maps & Places** | Geocoding, reverse geocoding and nearby business search over OpenStreetMap (Nominatim + Overpass) |
+| **Properties** | A catalogue of listings with filtered search and *scored* recommendations |
+| **Customer Support** | Tickets, complaints, refunds, escalation to a human, and an answered-questions library |
+| **Platform** | Notifications, an audit timeline, file uploads, AI image generation and per-account settings |
+
+### Base URL
 
 | Environment | Base URL |
 | --- | --- |
-| Local development | `http://127.0.0.1:8000` |
-| Staging / production | Whatever host the API is deployed behind (e.g. `https://api.queryly.app`) |
+| Local development | `http://localhost:8000` |
 
-All versioned endpoints live under the `/api/v1` prefix:
+Every versioned route sits behind `/api/v1`. Read the prefix at runtime from
+`GET /api/v1/app/config` → `api_prefix` rather than hard-coding it.
 
-```
-<BASE_URL>/api/v1/<resource>
-```
+`GET /` (service root) and the documentation URLs sit **outside** the version prefix.
 
-Three paths sit **outside** the version prefix:
+### Interactive documentation
 
-| Path | Purpose |
+| URL | What |
 | --- | --- |
-| `GET /` | Service root — identity, environment, documentation links |
-| `GET /docs` | Swagger UI (enabled outside production) |
-| `GET /openapi.json` | Machine-readable OpenAPI 3.1 document |
-| `GET /media/*` | Statically served uploads (profile pictures) when local storage is in use |
+| `/docs` | Swagger UI — use **Authorize** and paste an access token |
+| `/redoc` | ReDoc |
+| `/openapi.json` | Raw OpenAPI 3.1 schema |
 
-Throughout this document, routes are written as `/api/v1/...`. A route written as `/favorites`
-inside the Favourites section means `<BASE_URL>/api/v1/favorites`.
+### API version
 
----
+`v1`. The running application version is reported by `GET /api/v1/version` and in the
+`X-API-Version` header on every response.
 
-## 3. API Version
+### Technology stack
 
-- **API version:** `v1` (in the URL path).
-- **Application version:** returned by `GET /api/v1/version` and in the `X-API-Version` response
-  header on every response.
-- Versioning is by URL prefix. `v1` is stable; breaking changes will ship as `/api/v2`.
-
-```bash
-curl http://127.0.0.1:8000/api/v1/version
-```
-
-```json
-{
-  "success": true,
-  "message": "Version information retrieved.",
-  "data": {
-    "app_name": "Queryly",
-    "version": "1.0.0",
-    "api_version": "v1",
-    "environment": "development",
-    "python_version": "3.13.14"
-  },
-  "meta": { "request_id": "5a2d7bae-217d-4d05-bf8e-6c89c98b3478" }
-}
-```
-
----
-
-## 4. Authentication
-
-Queryly uses **stateless JWT bearer tokens** with a rotating refresh token. There are no cookies
-and no server-side session; the frontend owns token storage.
-
-### 4.1 The token pair
-
-| Token | Lifetime (default) | Sent as | Purpose |
-| --- | --- | --- | --- |
-| `access_token` | **1800 s (30 min)** — see `expires_in` | `Authorization: Bearer <token>` | Authorises every protected call |
-| `refresh_token` | **2592000 s (30 days)** — see `refresh_expires_in` | JSON body of `POST /auth/refresh` | Buys a new pair |
-
-Never hard-code the lifetimes: read `expires_in` / `refresh_expires_in` from the response.
-
-Both tokens are signed HS256 JWTs carrying `sub` (user id), `type` (`access` | `refresh`),
-`jti`, `iat`, `nbf`, `exp`, `iss` (`queryly`) and `aud` (`queryly-api`). The frontend should treat
-them as opaque strings — do not parse them for authorisation decisions.
-
-### 4.2 Registration
-
-`POST /api/v1/auth/register` creates the account **and signs the user in** — the response already
-contains a token pair, so no follow-up login call is needed.
-
-```bash
-curl -X POST http://127.0.0.1:8000/api/v1/auth/register \
-  -H 'Content-Type: application/json' \
-  -d '{
-        "email": "ali@example.com",
-        "username": "ali",
-        "password": "Str0ng!Passw0rd",
-        "full_name": "Ali Raza"
-      }'
-```
-
-### 4.3 Login
-
-`POST /api/v1/auth/login`. The `email` field **also accepts a username** — one input box is enough.
-Unknown account and wrong password are reported identically (`401 invalid_credentials`), so the
-endpoint cannot be used to enumerate accounts.
-
-### 4.4 Refresh Token
-
-`POST /api/v1/auth/refresh` exchanges a refresh token for a **new pair**. The presented refresh
-token is revoked as part of the exchange — refresh tokens are single-use. Store the new pair
-immediately; a second call with the old token fails with `401 revoked_token`.
-
-### 4.5 Logout
-
-`POST /api/v1/auth/logout` revokes the access token used to authorise the call, and the refresh
-token when one is supplied in the body. Both stop working immediately. Always send the refresh
-token so it cannot be replayed:
-
-```json
-{ "refresh_token": "eyJhbGciOi..." }
-```
-
-### 4.6 Authorization Header
-
-Every protected endpoint expects:
-
-```
-Authorization: Bearer <access_token>
-```
-
-The scheme is case-insensitive but `Bearer` is conventional. A missing header produces
-`401 unauthorized`; a malformed one produces `401 invalid_token`.
-
-### 4.7 Protected routes
-
-| Access level | Meaning | Endpoints |
-| --- | --- | --- |
-| **Public** | No token needed | `/`, `/api/v1`, `/api/v1/version`, all `/api/v1/health*`, `/api/v1/system/health`, `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/forgot-password`, `POST /auth/reset-password` |
-| **Authenticated** | Valid access token; the account may be deactivated | `GET /auth/me`, `GET /users/me`, `GET /users/me/account` |
-| **Active** | Valid access token **and** `is_active = true` | Everything else under `/users`, `/chat`, `/search`, `/location`, `/favorites`, `/dashboard` |
-| **Superuser** | Active account with `is_superuser = true` | All of `/admin/*`, all of `/system/*` except `GET /system/health`, plus `GET /users`, `GET /users/statistics`, `POST /users/{user_id}/reactivate` |
-
-A deactivated account can still read its own profile (`/users/me`, `/auth/me`) so the UI can show a
-"your account is suspended" screen; every other call answers `403 inactive_user`.
-
-### 4.8 Expired tokens
-
-| Situation | Status | `meta.error.code` | What the frontend should do |
-| --- | --- | --- | --- |
-| Access token past `exp` | `401` | `expired_token` | Refresh once, then retry the original request |
-| Refresh token past `exp` | `401` | `expired_token` | Clear tokens, route to `/login` |
-| Token revoked by logout / refresh rotation | `401` | `revoked_token` | Clear tokens, route to `/login` |
-| Signature or structure invalid | `401` | `invalid_token` | Clear tokens, route to `/login` |
-| Account disabled while holding a valid token | `403` | `inactive_user` | Show suspended-account screen |
-
-A ±10 s leeway is applied to `exp`/`nbf` validation, so tiny clock skew between browser and server
-does not cause spurious failures.
-
----
-
-## 5. Request Format
-
-| Aspect | Rule |
+| Layer | Technology |
 | --- | --- |
-| Content type | `application/json; charset=utf-8` for every endpoint except the avatar upload, which is `multipart/form-data` |
-| Method semantics | `POST` creates or performs an action, `PATCH` partially updates, `PUT` replaces a single flag, `DELETE` removes |
-| Unknown body fields | **Silently ignored.** Sending `favorite_type` where the schema says `type` does *not* error — the field is dropped and the default applies. Match field names exactly. |
-| `null` vs omitted (PATCH) | Omitting a field leaves it untouched; sending `null` **clears** it |
-| Strings | Leading/trailing whitespace is stripped, inner whitespace collapsed, Unicode normalised to NFKC, control characters removed. Markup like `<script>` is stripped from user-supplied titles and metadata. |
-| Timestamps | ISO-8601 UTC with a `Z` suffix, e.g. `2026-08-03T22:35:19.206952Z`. Send UTC; you will receive UTC. |
-| UUIDs | Canonical hyphenated lower-case form |
-| Coordinates | Decimal degrees; latitude `-90…90`, longitude `-180…180` |
-| Compression | Responses ≥ 500 bytes are gzip-encoded when the client advertises it |
+| Runtime | Python 3.13 |
+| Framework | FastAPI + Uvicorn |
+| ORM / migrations | SQLAlchemy 2.0 (async), Alembic |
+| Database | PostgreSQL (Neon) |
+| Cache | Redis (Upstash) |
+| Validation | Pydantic v2 |
+| Auth | JWT (PyJWT), Argon2id password hashing |
+| AI | Groq |
+| Web search | Tavily |
+| Maps | OpenStreetMap — Nominatim (geocoding), Overpass (places) |
+| Images | Pollinations, behind a provider abstraction |
+| HTTP client | httpx |
+| Logging | Loguru |
 
-### Request headers
+---
 
-| Header | Required | Notes |
+## Conventions
+
+### Common headers
+
+**Request**
+
+| Header | Required | Description |
 | --- | --- | --- |
 | `Authorization` | On protected routes | `Bearer <access_token>` |
-| `Content-Type` | On requests with a body | `application/json`, or `multipart/form-data` for uploads |
-| `Accept` | No | `application/json`; use `text/event-stream` for streaming routes |
-| `X-Request-ID` | No | If supplied it is echoed back and used as the correlation id in server logs |
-| `X-Correlation-ID` | No | Alternative correlation header, treated the same way |
+| `Content-Type` | On JSON bodies | `application/json` |
+| `Content-Type` | On uploads | `multipart/form-data` |
+| `X-Request-ID` | Optional | Your own correlation id; echoed back and written into every log line for the request |
+| `User-Agent` | Optional | Recorded against the session and the activity timeline |
 
----
+**Response** — present on every response:
 
-## 6. Response Format
+| Header | Example | Meaning |
+| --- | --- | --- |
+| `X-Request-ID` | `8f3ed4c7-766b-472c-83f0-64ea847dd185` | Correlation id. **Quote this in a bug report.** |
+| `X-API-Version` | `1.0.0` | Running application version |
+| `X-Process-Time-Ms` | `665.14` | Server-side processing time |
+| `X-RateLimit-Limit` | `120` | Requests allowed in the current window |
+| `X-RateLimit-Remaining` | `119` | Requests left |
+| `X-RateLimit-Reset` | `60` | Seconds until the window resets |
+| `Retry-After` | `30` | **Only on 429.** Seconds to wait. |
+| `X-Content-Type-Options` | `nosniff` | |
+| `X-Frame-Options` | `DENY` | |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` | |
+| `Cross-Origin-Opener-Policy` | `same-origin` | |
+| `Cross-Origin-Resource-Policy` | `same-origin` | |
+| `Permissions-Policy` | `geolocation=(), microphone=(), camera=(), payment=()` | |
 
-**Every** successful response uses the same envelope:
+Responses over 1000 bytes are gzip-compressed.
+
+### Response format
+
+**Every JSON endpoint returns the same envelope.** The only exceptions are the two
+streaming endpoints, which return `text/event-stream`.
 
 ```json
 {
   "success": true,
-  "message": "Favourites retrieved.",
-  "data": { },
-  "meta": { "request_id": "dca006b8-eca0-4d2d-9bac-c7cf72c2e696" }
+  "message": "Human-readable outcome.",
+  "data": {},
+  "meta": { "request_id": "8f3ed4c7-766b-472c-83f0-64ea847dd185" }
 }
 ```
 
-| Field | Type | Notes |
+| Field | Type | Description |
 | --- | --- | --- |
-| `success` | `boolean` | `true` on success, `false` on error |
-| `message` | `string` | Human-readable, safe to show in a toast |
-| `data` | `T \| T[] \| null` | The payload. `null` for actions with nothing to return |
-| `meta` | `object` | Always contains `request_id`; contains `pagination` on list endpoints |
+| `success` | boolean | `true` on success, `false` on every error |
+| `message` | string | Human-readable outcome. Safe to surface in a toast. |
+| `data` | object \| array \| null | The payload. **Always `null` on an error.** |
+| `meta` | object | Always `request_id`; plus `pagination` on list endpoints and `error` on failures |
 
-### Response headers
+> **Frontend tip.** Write one response interceptor that unwraps `data` and throws when
+> `success === false`, reading `meta.error.code` for the machine-readable reason. Nothing else
+> in your codebase should need to know the envelope exists.
 
-| Header | Present on | Meaning |
-| --- | --- | --- |
-| `X-Request-ID` | Every response | Correlation id, also in `meta.request_id` |
-| `X-Process-Time-Ms` | Every response | Server-side handling time |
-| `X-API-Version` | Every response | Application version, e.g. `1.0.0` |
-| `X-RateLimit-Limit` | Rate-limited routes | Requests allowed in the current window |
-| `X-RateLimit-Remaining` | Rate-limited routes | Requests left in the current window |
-| `X-RateLimit-Reset` | Rate-limited routes | Seconds until the window rolls |
-| `Retry-After` | `429` responses | Seconds to wait before retrying |
-| `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`, `Permissions-Policy` | Every response | Security hardening |
-| `Strict-Transport-Security` | Production only | HSTS |
+### Pagination
 
-All of `X-Request-ID`, `X-Process-Time-Ms`, `X-API-Version`, the three `X-RateLimit-*` headers and
-`Retry-After` are declared in `Access-Control-Expose-Headers`, so browser JavaScript can read them
-cross-origin.
+List endpoints accept:
 
----
+| Parameter | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `page` | integer | `1` | ≥ 1 | 1-based page number |
+| `page_size` | integer | `20` | 1–100 | Items per page |
+| `sort_by` | string | — | Per-endpoint allow-list | Field to sort on |
+| `sort_order` | string | `asc` | `asc` \| `desc` | Sort direction |
 
-## 7. Error Response Format
+Metadata comes back in `meta.pagination`:
 
 ```json
 {
-  "success": false,
-  "message": "The requested favourite was not found.",
-  "data": null,
+  "success": true,
+  "message": "Properties retrieved.",
+  "data": ["…"],
   "meta": {
-    "request_id": "baba6f38-9e44-404a-a0df-4a87e332f283",
-    "error": {
-      "code": "not_found",
-      "message": "The requested favourite was not found."
+    "request_id": "b425c154-9a9e-4226-9aad-c00150447322",
+    "pagination": {
+      "page": 1,
+      "page_size": 20,
+      "total_items": 123,
+      "total_pages": 7,
+      "has_next": true,
+      "has_previous": false
     }
   }
 }
 ```
 
-`meta.error.details` appears on validation and password failures as an **array**:
+> Sorting on a field outside an endpoint's allow-list returns **400 `bad_request`** rather than
+> being silently ignored.
+
+### Error response format
+
+Errors keep the envelope, with `success: false` and `data: null`:
+
+```json
+{
+  "success": false,
+  "message": "The requested property was not found.",
+  "data": null,
+  "meta": {
+    "request_id": "e860d4ae-4b5b-43de-85e3-056f51a64bc1",
+    "error": {
+      "code": "property_not_found",
+      "message": "The requested property was not found.",
+      "details": null
+    }
+  }
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `meta.error.code` | string | **Stable and machine-readable.** Branch on this, never on `message`. |
+| `meta.error.message` | string | Human-readable. Safe to display. |
+| `meta.error.details` | any \| null | Structured context — an array of field errors on a 422, an object elsewhere |
+
+**Validation errors (422)** carry one `details` entry per rejected field:
 
 ```json
 {
@@ -313,740 +233,431 @@ cross-origin.
   "message": "Request validation failed.",
   "data": null,
   "meta": {
-    "request_id": "426103d7-0d65-4f46-8fbf-33e737bf1d51",
+    "request_id": "6073a8db-dcdf-46a3-a357-ff283589d422",
     "error": {
       "code": "validation_error",
       "message": "Request validation failed.",
       "details": [
-        { "field": "body.title", "message": "Value error, value must not be blank", "type": "value_error" },
-        { "field": "body.external_id", "message": "Field required", "type": "missing" }
+        { "field": "body.email",    "message": "String should have at least 3 characters", "type": "string_too_short" },
+        { "field": "body.password", "message": "Field required",                            "type": "missing" }
       ]
     }
   }
 }
 ```
 
-`field` is a dotted path (`body.title`, `query.page`, `path.user_id`), which maps directly onto a
-form-field key. **Branch on `meta.error.code`, never on `message`** — messages are copy and may change.
+`field` is a dotted path prefixed by its location — `body.email`, `query.page`, `path.user_id`.
+Map these straight onto your form fields.
 
-### Complete error-code catalogue
+### HTTP status codes
 
-| Code | Typical status | Meaning |
-| --- | --- | --- |
-| `bad_request` | 400 | The request is syntactically valid but semantically wrong |
-| `validation_error` | 422 | One or more fields failed validation; see `details` |
-| `unauthorized` | 401 | No credentials supplied |
-| `forbidden` | 403 | Authenticated but not permitted |
-| `not_found` | 404 | Resource missing, or owned by another account |
-| `conflict` | 409 | Uniqueness violated (email/username already taken) |
-| `rate_limited` | 429 | Over the request allowance |
-| `unprocessable_entity` | 422 | Well-formed but unacceptable (e.g. `confirm` not set) |
-| `internal_error` | 500 | Unhandled server fault |
-| `service_unavailable` | 503 | A dependency is down |
-| `database_error` | 500 | PostgreSQL failure |
-| `cache_error` | 500 | Redis failure that could not be degraded past |
-| `external_service_error` | 502 | An upstream provider returned an error |
-| `invalid_credentials` | 401 | Wrong email/username or password |
-| `user_already_exists` | 409 | Email or username taken |
-| `user_not_found` | 404 | No such account |
-| `weak_password` | 422 | Password policy failed; see `details` |
-| `invalid_token` | 401 | Token malformed or badly signed |
-| `expired_token` | 401 | Token past `exp` |
-| `revoked_token` | 401 | Token revoked by logout or refresh rotation |
-| `inactive_user` | 403 | Account deactivated or closed |
-| `invalid_image` | 422 | Upload is not a JPEG/PNG/WEBP by its bytes |
-| `file_too_large` | 413 | Upload exceeds 5 MB |
-| `search_provider_error` | 502 | Tavily returned an error |
-| `search_timeout` | 504 | Tavily did not answer in time |
-| `search_rate_limited` | 429 | Tavily rate-limited this deployment |
-| `search_unavailable` | 503 | No search provider configured |
-| `no_search_results` | 404 | The provider returned nothing usable |
-| `geocoding_error` | 502 | Nominatim returned an error |
-| `geocoding_timeout` | 504 | Nominatim did not answer in time |
-| `geocoding_rate_limited` | 429 | Nominatim rate-limited this deployment |
-| `places_error` | 502 | Overpass returned an error |
-| `places_timeout` | 504 | Overpass did not answer in time |
-| `location_required` | 400 | A nearby search was requested with no coordinates available |
-| `location_not_found` | 404 | The address could not be resolved |
-| `no_places_found` | 404 | Nothing matched around that point |
-| `maps_unavailable` | 503 | Maps providers are not configured |
-| `conversation_not_found` | 404 | No such conversation for this account |
-| `ai_provider_error` | 502 | Groq returned an error |
-| `ai_timeout` | 504 | Groq did not answer in time |
-| `ai_rate_limited` | 429 | Groq rate-limited this deployment |
-| `ai_unavailable` | 503 | No AI provider configured |
-| `too_many_requests` | 429 | Per-account allowance exhausted |
-| `duplicate_request` | 409 | An identical request is already in flight |
-| `maintenance_failed` | 500 | A housekeeping job failed |
-
----
-
-## 8. Status Codes
-
-| Status | When it is used |
+| Code | When |
 | --- | --- |
-| `200 OK` | Successful read, update, delete or action |
-| `201 Created` | Registration, favourite creation, avatar upload |
-| `202 Accepted` | Maintenance jobs scheduled in the background |
-| `400 Bad Request` | Semantically invalid request — notably `location_required` |
-| `401 Unauthorized` | Missing, malformed, expired or revoked token; bad credentials |
-| `403 Forbidden` | Role insufficient, or account deactivated |
-| `404 Not Found` | Unknown route, unknown resource, or a resource owned by someone else |
-| `409 Conflict` | Email/username already registered; duplicate in-flight request |
-| `413 Content Too Large` | Upload over 5 MB |
-| `422 Unprocessable Content` | Field validation failed, or the password policy was not met |
-| `429 Too Many Requests` | Rate limit exceeded — honour `Retry-After` |
-| `500 Internal Server Error` | Unexpected fault; `request_id` identifies it in the logs |
-| `502 Bad Gateway` | An upstream provider errored |
-| `503 Service Unavailable` | A dependency is unavailable, or readiness failed |
-| `504 Gateway Timeout` | An upstream provider timed out |
+| `200 OK` | Successful read, update or delete |
+| `201 Created` | A resource was created — register, upload, book a visit, raise a ticket, generate an image |
+| `400 Bad Request` | Malformed or semantically invalid request; unsupported sort field |
+| `401 Unauthorized` | Missing, malformed, expired or revoked credentials |
+| `403 Forbidden` | Authenticated but not permitted; deactivated account |
+| `404 Not Found` | Resource missing — **or owned by another account** (see note below) |
+| `409 Conflict` | Duplicate email/username, double booking, already-settled refund, in-flight duplicate request |
+| `413 Content Too Large` | Upload over the size limit |
+| `422 Unprocessable Content` | Validation failed |
+| `429 Too Many Requests` | Rate limit exceeded. Carries `Retry-After`. |
+| `500 Internal Server Error` | Unhandled failure |
+| `502 Bad Gateway` | An upstream provider failed (Groq, Tavily, Nominatim, Overpass, image provider) |
+| `503 Service Unavailable` | Database, cache or a dependency is down |
+| `504 Gateway Timeout` | An upstream provider did not answer in time |
 
----
+> **404 vs 403.** Asking for a resource owned by someone else returns **404, not 403**. A 403
+> would confirm the identifier is real and let an attacker enumerate other customers' tickets,
+> conversations and bookings.
 
-## 9. Rate Limits
+### Error codes
 
-Two independent limiters run, both fixed-window and backed by Redis. Both apply; the stricter one
-wins.
+Every value `meta.error.code` can take:
 
-| Limiter | Counted against | Windows | Default allowance | Applies to |
-| --- | --- | --- | --- | --- |
-| **Per IP address** (middleware) | Client address | minute + hour | **120 / min**, **3000 / hour** | Every non-exempt route |
-| **Per account** (route dependency) | Authenticated user id + route template | minute + hour | **20 / min**, **300 / hour** | `/chat/*`, `/search/*`, `/location/*` — the routes that cost an upstream call |
+| Group | Codes |
+| --- | --- |
+| **Generic** | `bad_request`, `validation_error`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `rate_limited`, `unprocessable_entity`, `internal_error`, `service_unavailable`, `database_error`, `cache_error`, `external_service_error` |
+| **Authentication** | `invalid_credentials`, `user_already_exists`, `user_not_found`, `weak_password`, `invalid_token`, `expired_token`, `revoked_token`, `inactive_user` |
+| **Uploads** | `invalid_image`, `file_too_large`, `unsupported_file_type`, `upload_not_found` |
+| **Chat** | `conversation_not_found`, `ai_provider_error`, `ai_timeout`, `ai_rate_limited`, `ai_unavailable` |
+| **Web search** | `search_provider_error`, `search_timeout`, `search_rate_limited`, `search_unavailable`, `no_search_results` |
+| **Maps** | `geocoding_error`, `geocoding_timeout`, `geocoding_rate_limited`, `places_error`, `places_timeout`, `location_required`, `location_not_found`, `no_places_found`, `maps_unavailable` |
+| **Real estate** | `property_not_found`, `property_unavailable`, `visit_not_found`, `visit_already_booked`, `invalid_visit_slot`, `ticket_not_found`, `ticket_closed`, `complaint_not_found`, `refund_not_found` |
+| **Platform** | `notification_not_found`, `image_not_found`, `image_generation_failed` |
+| **Traffic** | `too_many_requests`, `duplicate_request`, `maintenance_failed` |
 
-Exempt paths (never limited, so probes and docs stay reachable under load):
-`/`, `/favicon.ico`, `/docs`, `/redoc`, `/openapi.json`, `/api/v1/health`, `/api/v1/health/live`,
-`/api/v1/health/ready`, `/api/v1/system/health`.
+### Rate limits
 
-Limits are configured server-side (`RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_PER_HOUR`,
-`RATE_LIMIT_AI_PER_MINUTE`, `RATE_LIMIT_AI_PER_HOUR`) and may differ per deployment — always read
-the headers rather than assuming the defaults.
+Every request is counted **per IP address** and, once signed in, **per account** — in both a
+per-minute and a per-hour window.
 
-### Reading the headers
+| Scope | Per minute | Per hour |
+| --- | --- | --- |
+| General | 120 | 3,000 |
+| AI endpoints (`/chat`, `/search`, `/location`) | 20 | 300 |
 
-```
-x-ratelimit-limit: 120
-x-ratelimit-remaining: 115
-x-ratelimit-reset: 27
-```
-
-### A 429 response
-
-```http
-HTTP/1.1 429 Too Many Requests
-Retry-After: 27
-X-RateLimit-Limit: 20
-X-RateLimit-Remaining: 0
-X-RateLimit-Reset: 27
-```
+On a 429, read `Retry-After` and back off:
 
 ```json
 {
   "success": false,
-  "message": "You have reached the limit of 20 request(s) per minute. Retry in 27 second(s).",
+  "message": "Too many requests. Please slow down and retry shortly.",
   "data": null,
   "meta": {
-    "request_id": "9c1b...",
-    "error": {
-      "code": "too_many_requests",
-      "message": "You have reached the limit of 20 request(s) per minute. Retry in 27 second(s).",
-      "details": { "limit": 20, "window": "minute" }
-    }
+    "request_id": "0f5c…",
+    "error": { "code": "too_many_requests", "message": "…", "details": { "limit": 20 } }
   }
 }
 ```
 
-**The limiter fails open.** If Redis is unavailable the request is allowed rather than rejected —
-so a `429` always means a real limit, never an infrastructure hiccup.
+### Request de-duplication
 
-### Duplicate-request guard
+`POST /api/v1/chat` and `POST /api/v1/search` reject an **identical request from the same
+account while the first is still running**, with `409 duplicate_request`. A double-tap would
+otherwise buy a second completion and write the same exchange into the transcript twice.
+Disable your submit button while a request is in flight.
 
-`POST /chat` and `POST /search` additionally reject a *byte-identical* request from the same user
-while the first one is still running, with `409 duplicate_request`. This prevents a double-tapped
-send button from buying two completions and writing the exchange twice. Disable your send button
-while a request is in flight and you will never see it.
+### Environment requirements
+
+A frontend needs only the base URL. For reference, the backend requires:
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `SECRET_KEY` | ✅ | JWT signing key |
+| `DATABASE_URL` | ✅ | PostgreSQL connection string |
+| `REDIS_URL` | ✅ | Redis connection string |
+| `GROQ_API_KEY` | For chat | AI provider |
+| `TAVILY_API_KEY` | For web search | Search provider (alias: `SEARCH_API_KEY`) |
+| `FRONTEND_URL` | For emails | Base URL used to build reset and verification links |
+| `CORS_ORIGINS` | Recommended | Allowed browser origins |
+| `MAX_UPLOAD_SIZE_MB` | Optional | Upload ceiling (default `5`) |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | Optional | Default `30` |
+| `REFRESH_TOKEN_EXPIRE_DAYS` | Optional | Default `30` |
+
+Which features are actually wired up is exposed at `GET /api/v1/app/config` → `features`.
+Check it rather than assuming.
 
 ---
 
-## 10. Pagination
+## Authentication
 
-Every list endpoint uses the same page/size scheme.
+Queryly uses **email + password** with JWT bearer tokens. There is no OAuth, no social
+sign-in and no magic link.
 
-### Query parameters
+### The two tokens
 
-| Parameter | Type | Default | Range | Description |
+| Token | Lifetime | Sent as | Purpose |
+| --- | --- | --- | --- |
+| **Access token** | 30 minutes | `Authorization: Bearer <token>` | Authorises every protected request |
+| **Refresh token** | 30 days | JSON body of `POST /auth/refresh` | Exchanged for a new pair. **Never** sent in the `Authorization` header. |
+
+Both are returned together by `/auth/register`, `/auth/login` and `/auth/refresh`.
+
+### Refresh rotation — read this
+
+Refreshing **rotates**. The refresh token you present is spent as the new pair is issued, so
+each refresh token works exactly once.
+
+Rotation is settled against the **database**, not the cache. Two consequences:
+
+1. A **replayed** refresh token is refused with `401 revoked_token` for its whole 30-day life,
+   not just until a cache entry expires. Presenting one twice is a signal the token leaked.
+2. A cache flush **cannot** resurrect a session someone signed out of.
+
+> **Frontend tip.** Serialise your refreshes. If two tabs refresh with the same token
+> concurrently, one wins and the other gets `401 revoked_token`. Use a shared promise, a mutex,
+> or a `BroadcastChannel` so only one refresh is ever in flight per browser.
+
+### Password strength
+
+Enforced on register, reset and change. A password must be **8–128 characters** and contain
+**all four** of: uppercase, lowercase, a digit, a special character. Failures return
+`422 weak_password`.
+
+Passwords are hashed with **Argon2id**. Digests are upgraded transparently on sign-in when the
+parameters change.
+
+### Registration and sign-in flow
+
+```
+┌──────────┐                                   ┌─────────┐
+│ Frontend │                                   │ Backend │
+└────┬─────┘                                   └────┬────┘
+     │  POST /auth/register  {email, username,      │
+     │        password, full_name?}                 │
+     ├─────────────────────────────────────────────►│
+     │                                              │ • unique email + username
+     │                                              │ • password strength
+     │                                              │ • Argon2id hash
+     │                                              │ • create account (role=user)
+     │                                              │ • record session row
+     │  201 {access_token, refresh_token, user}     │
+     │◄─────────────────────────────────────────────┤
+     │                                              │
+     │  ── store tokens, set Authorization header ──│
+     │                                              │
+     │  GET /api/v1/users/me                        │
+     │  Authorization: Bearer <access>              │
+     ├─────────────────────────────────────────────►│
+     │  200 {profile}                               │
+     │◄─────────────────────────────────────────────┤
+```
+
+### Access-token expiry and refresh flow
+
+```
+     │  GET /api/v1/chat/conversations               │
+     │  Authorization: Bearer <expired access>       │
+     ├──────────────────────────────────────────────►│
+     │  401 {code: "expired_token"}                  │
+     │◄──────────────────────────────────────────────┤
+     │                                               │
+     │  POST /auth/refresh {refresh_token}           │
+     ├──────────────────────────────────────────────►│
+     │                                               │ • verify signature + expiry
+     │                                               │ • look up the session row
+     │                                               │ • REVOKE it (rotation)
+     │                                               │ • issue + record a new pair
+     │  200 {access_token, refresh_token}            │
+     │◄──────────────────────────────────────────────┤
+     │                                               │
+     │  ── replace BOTH tokens, retry the request ───│
+     │                                               │
+     │  (presenting the OLD refresh token again)     │
+     ├──────────────────────────────────────────────►│
+     │  401 {code: "revoked_token"}  ← replay        │
+     │◄──────────────────────────────────────────────┤
+```
+
+### Password reset flow
+
+```
+     │  POST /auth/forgot-password {email}           │
+     ├──────────────────────────────────────────────►│
+     │                                               │ • spend any outstanding link
+     │                                               │ • issue opaque token (30 min)
+     │                                               │ • "email" it (logged today)
+     │  200 {email_sent: true, expires_in: 1800,     │
+     │       reset_token: "…" }  ← non-production    │
+     │◄──────────────────────────────────────────────┤
+     │                                               │
+     │  POST /auth/reset-password {token,            │
+     │        new_password}                          │
+     ├──────────────────────────────────────────────►│
+     │                                               │ • validate + spend the token
+     │                                               │ • hash the new password
+     │                                               │ • REVOKE EVERY SESSION
+     │  200 {detail, sessions_revoked: 3}            │
+     │◄──────────────────────────────────────────────┤
+```
+
+The response to `forgot-password` is **identical whether or not the address is registered**, so
+the endpoint cannot be used to discover accounts.
+
+### Email verification flow
+
+```
+     │  POST /auth/verify-email/request  (authed)    │
+     ├──────────────────────────────────────────────►│
+     │                                               │ • spend any outstanding link
+     │                                               │ • issue opaque token (48 h),
+     │                                               │   recording the address
+     │  200 {email_sent, already_verified,           │
+     │       verification_token}  ← non-production   │
+     │◄──────────────────────────────────────────────┤
+     │                                               │
+     │  POST /auth/verify-email {token}   (public)   │
+     ├──────────────────────────────────────────────►│
+     │  200 {user with is_verified: true}            │
+     │◄──────────────────────────────────────────────┤
+```
+
+`POST /auth/verify-email` is **public** — the link is followed from an email client, which
+carries no access token.
+
+A link records the address it was issued for. Change your email afterwards and the outstanding
+link stops working (`401 invalid_token`) rather than verifying the new address.
+
+### Mock email delivery
+
+**No mail transport is wired up.** Reset and verification links are written to the application
+log at `INFO`:
+
+```
+[mock email] to=user@example.com subject='Reset your Queryly password' link=http://localhost:3000/reset-password?token=…
+```
+
+Outside production the raw token is **also returned in the response body**
+(`reset_token` / `verification_token`) so the flow can be completed locally. In production both
+fields are `null`.
+
+### Authorization — roles
+
+| Role | Grants |
+| --- | --- |
+| `user` | Their own data. The default for every new account. |
+| `support_agent` | Reserved for staff who act on support records they do not own. |
+| `admin` | Everything, including `/admin/*` and the superuser-only operations routes. |
+
+`role` is the **single source of truth**. The `is_superuser` field returned on user payloads is
+*derived* from it (`role == "admin"`) and cannot disagree with it.
+
+An **administrator is admitted anywhere a lower role is**, without being listed on each route.
+
+### Protected routes
+
+Every endpoint requires `Authorization: Bearer <access_token>` **except** these:
+
+| Public endpoint | Why |
+| --- | --- |
+| `GET /` · `GET /api/v1` | Service identity |
+| `GET /api/v1/health` (+ `/live`, `/ready`, `/dependencies`) | Orchestrator probes |
+| `GET /api/v1/version` | Build metadata |
+| `GET /api/v1/app/config` | A client needs it before anyone signs in |
+| `POST /api/v1/auth/register` · `login` · `refresh` · `forgot-password` · `reset-password` · `verify-email` | The credential flows themselves |
+| `GET /api/v1/properties` (+ `/facets`, `/{id}`), `POST /properties/search`, `POST /properties/recommend` | Browse before signing up |
+| `GET /api/v1/support/faqs` (+ `/categories`) | Public help centre |
+| `GET /api/v1/company` (+ `/branches`) | Footer and contact page |
+| `GET /api/v1/system/health` | Orchestrator health scrape — hostnames redacted |
+
+Deactivated accounts get `403 inactive_user` on every protected route.
+
+---
+
+## Module · Authentication
+
+`/api/v1/auth` — 12 endpoints.
+
+| Method | Path | Auth | Summary |
+| --- | --- | --- | --- |
+| `POST` | `/auth/register` | — | Register an account |
+| `POST` | `/auth/login` | — | Sign in |
+| `POST` | `/auth/refresh` | — | Refresh the token pair |
+| `POST` | `/auth/logout` | ✅ | Sign out |
+| `GET` | `/auth/me` | ✅ | Get the current user |
+| `POST` | `/auth/change-password` | ✅ | Change the current password |
+| `POST` | `/auth/forgot-password` | — | Request a password reset |
+| `POST` | `/auth/reset-password` | — | Reset a password |
+| `POST` | `/auth/verify-email/request` | ✅ | Request a verification link |
+| `POST` | `/auth/verify-email` | — | Confirm an email address |
+| `GET` | `/auth/sessions` | ✅ | List my sessions |
+| `POST` | `/auth/sessions/revoke-all` | ✅ | Sign out everywhere |
+
+---
+
+### `POST /api/v1/auth/register`
+
+Creates an account and signs the new user in. **Public.** → `201 Created`
+
+**Request body — `RegisterRequest`**
+
+| Field | Type | Required | Constraints | Description |
 | --- | --- | --- | --- | --- |
-| `page` | `integer` | `1` | `≥ 1` | 1-based page number |
-| `page_size` | `integer` | `20` | `1…100` | Items per page |
-| `sort_by` | `string` | endpoint-specific | see [Sorting](#12-sorting) | Field to sort by |
-| `sort_order` | `"asc" \| "desc"` | `"asc"` | — | Sort direction |
-
-### Response shape
-
-`data` is the array; the page counters live in `meta.pagination`:
-
-```json
-{
-  "success": true,
-  "message": "Favourites retrieved.",
-  "data": [ { "id": "61557342-...", "title": "Ali Plumbing", "type": "business" } ],
-  "meta": {
-    "request_id": "dca006b8-eca0-4d2d-9bac-c7cf72c2e696",
-    "pagination": {
-      "page": 1,
-      "page_size": 20,
-      "total_items": 1,
-      "total_pages": 1,
-      "has_next": false,
-      "has_previous": false
-    }
-  }
-}
-```
-
-| Field | Type | Notes |
-| --- | --- | --- |
-| `page` | `integer` | Echo of the requested page |
-| `page_size` | `integer` | Echo of the requested size |
-| `total_items` | `integer` | Total matching rows across all pages |
-| `total_pages` | `integer` | `0` when there are no items |
-| `has_next` | `boolean` | `page < total_pages` |
-| `has_previous` | `boolean` | `page > 1 && total_pages > 0` |
-
-Paginated endpoints: `GET /admin/users`, `GET /users`, `GET /chat/conversations`,
-`GET /chat/conversations/{conversation_id}` (paginates the *messages*), `GET /favorites`,
-`GET /search/history`, `GET /location/history`.
-
----
-
-## 11. Filtering
-
-Filters are plain query parameters. **Unknown filter fields are rejected with
-`400 bad_request`** — a typo fails loudly rather than silently returning everything.
-
-| Endpoint | Filter | Type | Effect |
-| --- | --- | --- | --- |
-| `GET /favorites` | `type` | `FavoriteType` | Only that category |
-| `GET /chat/conversations` | `archived` | `boolean` | `true` = only archived, `false` = only unarchived, omitted = all |
-| `GET /chat/conversations` | `pinned` | `boolean` | Only pinned threads |
-| `GET /search/history`, `GET /location/history` | `provider` | `string` (≤50) | Only that upstream's entries |
-| `GET /search/history`, `GET /location/history` | `cached` | `boolean` | Only cached / only uncached entries |
-| `GET /search/history`, `GET /location/history` | `since` | ISO-8601 datetime | Entries at or after this instant |
-| `GET /search/history`, `GET /location/history` | `until` | ISO-8601 datetime | Entries at or before this instant |
-| `GET /admin/users`, `GET /users` | `is_active` | `boolean` | Active state |
-| `GET /admin/users`, `GET /users` | `is_verified` | `boolean` | Verified state |
-| `GET /admin/users`, `GET /users` | `is_superuser` | `boolean` | Privilege |
-| `GET /admin/users`, `GET /users` | `include_deleted` | `boolean` (default `false`) | Bring closed accounts into the listing |
-| `DELETE /favorites` | `type` + `external_id` | `FavoriteType` + `string` | Un-star one entity by provider id |
-
-Booleans accept `true`/`false` (also `1`/`0`, `yes`/`no`).
-
----
-
-## 12. Sorting
-
-Pass `sort_by` and `sort_order`. **An unrecognised `sort_by` is ignored** and the endpoint's
-default ordering applies — sorting never fails a request.
-
-| Endpoint | Allowed `sort_by` | Default ordering |
-| --- | --- | --- |
-| `GET /chat/conversations` | `created_at`, `updated_at`, `title`, `last_message_at` | Pinned first, then most recent activity |
-| `GET /favorites` | `created_at`, `updated_at`, `title`, `type` | `created_at` descending (newest first) |
-| `GET /search/history` | `created_at`, `query`, `search_type`, `duration_ms`, `result_count` | `created_at` descending |
-| `GET /location/history` | `created_at`, `query`, `search_type`, `duration_ms`, `result_count` | `created_at` descending |
-| `GET /admin/users`, `GET /users` | `created_at`, `updated_at`, `email`, `username`, `last_login`, `deleted_at` | `created_at` descending |
-| `GET /chat/conversations/{id}` (messages) | `created_at` | Oldest message first |
-
----
-
-## 13. Search Parameters
-
-Free-text search on list endpoints uses the parameter `q`. It is case-insensitive, matched as a
-substring, and `%` / `_` are escaped so a literal search stays literal.
-
-| Endpoint | `q` matches | Max length |
-| --- | --- | --- |
-| `GET /favorites` | `title` and `external_id` | 200 |
-| `GET /chat/conversations` | `title` | 200 |
-| `GET /search/history` | `query` | 200 |
-| `GET /location/history` | `query` | 200 |
-| `GET /admin/users`, `GET /users` | `email`, `username`, `first_name`, `last_name`, `full_name` | 200 |
-
-`q` composes with filters and pagination:
-
-```
-GET /api/v1/favorites?q=plumbing&type=business&page=1&page_size=20&sort_by=title&sort_order=asc
-```
-
-> **Not to be confused with** the *AI* search endpoints (`POST /search`, `POST /search/stream`),
-> which take a natural-language `message` in the body and answer it — see
-> [17.6 Web Search](#176-web-search).
-
----
-
-## 14. File Uploads
-
-Exactly one endpoint accepts a file: the profile picture.
-
-| Property | Value |
-| --- | --- |
-| Endpoint | `POST /api/v1/users/me/profile-picture` |
-| Content type | `multipart/form-data` |
-| Form field name | `file` |
-| Accepted types | `image/jpeg` (`.jpg`), `image/png` (`.png`), `image/webp` (`.webp`) |
-| Maximum size | **5 MB** (5 242 880 bytes) |
-| Response | `201 Created` with `ProfileImageResponse` |
-
-**The declared `Content-Type` is not trusted.** The format is determined from the file's magic
-bytes, so renaming `payload.exe` to `avatar.png` is rejected with `422 invalid_image`. Any previous
-picture is deleted once the new one is stored. Full example in
-[§19 File Upload Integration Guide](#19-file-upload-integration-guide).
-
----
-
-## 15. Streaming Responses
-
-Two endpoints stream: `POST /api/v1/chat/stream` and `POST /api/v1/search/stream`. Both use
-**server-sent events** over `Content-Type: text/event-stream`.
-
-Wire format — one JSON object per `data:` line, frames separated by a blank line, terminated by a
-literal sentinel:
-
-```
-data: {"event":"start","conversation_id":"...","title":"...","model":"llama-3.3-70b-versatile","created":true,"user_message_id":"..."}
-
-data: {"event":"delta","content":"Database "}
-
-data: {"event":"delta","content":"indexes "}
-
-data: {"event":"done","conversation_id":"...","message_id":"...","model":"llama-3.3-70b-versatile","usage":{"prompt_tokens":42,"completion_tokens":128,"total_tokens":170,"estimated":false},"finish_reason":"stop","latency_ms":1840.2}
-
-data: [DONE]
-```
-
-Key points:
-
-- **You cannot use `EventSource`** — it only issues `GET` requests and cannot set an
-  `Authorization` header. Use `fetch()` + `ReadableStream`, shown in [§18](#18-streaming-integration-guide).
-- **`delta.content` preserves whitespace exactly.** Concatenate fragments verbatim; do not trim.
-- **Errors after the stream opens arrive as an `error` event**, not as an HTTP status — the status
-  is already `200` by then.
-- Lines beginning with `:` are keep-alive comments; ignore them.
-- The stream ends with the literal frame `data: [DONE]`.
-
-Full event catalogue in [§18](#18-streaming-integration-guide).
-
----
-
-## 16. Environment Variables Required by Frontend
-
-The Next.js application needs very little — the backend holds every secret.
-
-| Variable | Required | Example | Purpose |
-| --- | --- | --- | --- |
-| `NEXT_PUBLIC_API_BASE_URL` | **Yes** | `http://127.0.0.1:8000` | Origin of the backend. Do **not** include `/api/v1`; the client appends it. |
-| `NEXT_PUBLIC_API_PREFIX` | No | `/api/v1` | Override only if the backend is deployed with a non-default `API_V1_PREFIX`. |
-| `NEXT_PUBLIC_APP_NAME` | No | `Queryly` | Branding; also returned by `GET /api/v1/version`. |
-| `NEXT_PUBLIC_ENABLE_STREAMING` | No | `true` | Feature flag to fall back from `/chat/stream` to `/chat`. |
-| `NEXT_PUBLIC_REQUEST_TIMEOUT_MS` | No | `30000` | Client-side abort timeout for non-streaming calls. |
-
-```dotenv
-# .env.local
-NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000
-NEXT_PUBLIC_API_PREFIX=/api/v1
-NEXT_PUBLIC_APP_NAME=Queryly
-NEXT_PUBLIC_ENABLE_STREAMING=true
-NEXT_PUBLIC_REQUEST_TIMEOUT_MS=30000
-```
-
-**Never put an API key, JWT secret, database URL or provider token in a `NEXT_PUBLIC_*` variable.**
-Queryly's provider credentials (Groq, Tavily) live only on the backend; the frontend never talks to
-those providers directly.
-
-### CORS
-
-The backend's `CORS_ORIGINS` must list the frontend's origin (e.g. `http://localhost:3000`) for
-credentialed requests to work. A wildcard `*` disables credentialed CORS and is refused outright in
-production. Allowed methods and request headers are unrestricted; the exposed response headers are
-listed in [§6](#6-response-format).
-
----
-
-## 17. Endpoint Reference
-
-Conventions used in this section:
-
-- **Auth** — `None`, `Token` (any valid token), `Active` (valid token + active account) or
-  `Superuser`.
-- Routes are shown without the `/api/v1` prefix except where noted; prepend it to every path.
-- Every protected endpoint accepts the headers in [§5](#5-request-format) and returns the headers
-  in [§6](#6-response-format); they are not repeated per endpoint.
-- Every endpoint can additionally return `429` (if rate-limited) and `500`.
-
----
-
-### 17.1 Service & Meta
-
-#### Service root
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /` (no version prefix) |
-| **Description** | Service identity, environment and documentation entrypoints. |
-| **Auth / Role** | None / — |
-| **Parameters** | None |
-| **Status codes** | `200` |
-
-**Example request**
+| `email` | string | ✅ | ≤ 320 chars, valid email | Stored lower-cased |
+| `username` | string | ✅ | 3–50, `^[a-zA-Z0-9][a-zA-Z0-9._-]*$` | Unique handle |
+| `password` | string | ✅ | 8–128, all four character classes | Plaintext; hashed before storage |
+| `full_name` | string \| null | — | ≤ 120 | Optional display name |
 
 ```bash
-curl http://127.0.0.1:8000/
-```
-
-**Example success response**
-
-```json
-{
-  "success": true,
-  "message": "Queryly API is running.",
-  "data": {
-    "app_name": "Queryly",
-    "version": "1.0.0",
-    "environment": "development",
-    "description": "Queryly — AI-powered search platform API.",
-    "docs_url": "/docs",
-    "health_url": "/api/v1/health"
-  },
-  "meta": { "request_id": "66dd2b57-207f-4b5e-9bf1-a7f95a40ca99" }
-}
-```
-
-**Notes** — `docs_url` is `null` in production, where Swagger UI is disabled. Useful as a
-connectivity smoke test on app startup.
-
----
-
-#### API root
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1` |
-| **Description** | Same payload as the service root, scoped to this API version (message: `"Queryly API v1."`). |
-| **Auth / Role** | None / — |
-| **Parameters** | None |
-| **Status codes** | `200` |
-| **Response** | `ServiceInfo` |
-
----
-
-#### Version information
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/version` |
-| **Description** | Application version, served API version and runtime metadata. |
-| **Auth / Role** | None / — |
-| **Parameters** | None |
-| **Status codes** | `200` |
-| **Response** | `VersionInfo` |
-
-**Example success response**
-
-```json
-{
-  "success": true,
-  "message": "Version information retrieved.",
-  "data": {
-    "app_name": "Queryly",
-    "version": "1.0.0",
-    "api_version": "v1",
-    "environment": "development",
-    "python_version": "3.13.14"
-  },
-  "meta": { "request_id": "5a2d7bae-217d-4d05-bf8e-6c89c98b3478" }
-}
-```
-
-**Notes** — Show `version` in an About dialog; compare it against the build the frontend was
-compiled against to detect a stale deployment.
-
----
-
-### 17.2 Health
-
-All four health endpoints are public and exempt from rate limiting.
-
-#### Aggregate health check
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/health` |
-| **Description** | Health of the application, PostgreSQL and Redis. |
-| **Auth / Role** | None / — |
-| **Status codes** | `200`, `503` |
-| **Response** | `HealthCheck` |
-
-**Example success response**
-
-```json
-{
-  "success": true,
-  "message": "Service is healthy.",
-  "data": {
-    "status": "healthy",
-    "app_name": "Queryly",
-    "version": "1.0.0",
-    "environment": "development",
-    "uptime_seconds": 15.175,
-    "timestamp": "2026-08-03T22:24:38.012Z",
-    "components": [
-      { "name": "application", "status": "healthy", "latency_ms": 0.0, "details": { "environment": "development", "debug": true, "uptime_seconds": 9.987 } },
-      { "name": "database", "status": "healthy", "latency_ms": 3305.21, "details": { "host": "…", "pool": { "size": 10, "checkedin": 1, "checkedout": 0, "overflow": -9 } } },
-      { "name": "redis", "status": "healthy", "latency_ms": 1763.75, "details": { "host": "…", "reconnects": 0, "version": "8.2.0" } }
-    ]
-  },
-  "meta": { "request_id": "…" }
-}
-```
-
-**Notes** — `status` is `degraded` when some components fail and `unhealthy` when all of them do.
-Returns `503` only when every probed component fails.
-
----
-
-#### Liveness probe
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/health/live` |
-| **Description** | Cheap probe that answers as long as the process can serve requests. |
-| **Auth / Role** | None / — |
-| **Status codes** | `200` |
-| **Response** | `LivenessCheck` |
-
-```json
-{ "success": true, "message": "Service is alive.", "data": { "status": "healthy", "timestamp": "2026-08-03T22:24:38.012Z" }, "meta": { "request_id": "…" } }
-```
-
-**Notes** — Touches no dependency. Ideal for a frontend "is the API reachable?" ping.
-
----
-
-#### Readiness probe
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/health/ready` |
-| **Description** | Verifies every downstream dependency is reachable. |
-| **Auth / Role** | None / — |
-| **Status codes** | `200`, `503` |
-| **Response** | `HealthCheck` |
-
-**Notes** — Returns `503` while **any** component is unhealthy, so traffic is withheld. This is an
-orchestrator gate, not a user-facing status page.
-
----
-
-#### Dependency status
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/health/dependencies` |
-| **Description** | Probes everything the platform depends on and reports configuration, health and latency, split into required and optional. |
-| **Auth / Role** | None / — |
-| **Status codes** | `200` |
-| **Response** | `DependencyReport` |
-
-**Example success response** (abridged, from a live instance)
-
-```json
-{
-  "success": true,
-  "message": "Dependencies are healthy.",
-  "data": {
-    "status": "healthy",
-    "checked_at": "2026-08-03T22:25:17.579813Z",
-    "required": [
-      { "name": "database", "kind": "datastore", "configured": true, "healthy": true, "latency_ms": 953.26, "endpoint": "…neon.tech", "details": { "pool": { "size": 10, "checkedin": 1, "checkedout": 0, "overflow": -9 } } },
-      { "name": "redis", "kind": "datastore", "configured": true, "healthy": true, "latency_ms": 119.33, "endpoint": "…upstash.io", "details": { "pool": { "configured": 20, "in_use": 0, "available": 1, "created": 1 }, "reconnects": 0 } }
-    ],
-    "optional": [
-      { "name": "groq", "kind": "ai", "configured": true, "healthy": true, "latency_ms": 427.81, "endpoint": null, "details": { "configured": true, "model": "llama-3.3-70b-versatile" } },
-      { "name": "tavily", "kind": "search", "configured": true, "healthy": true, "latency_ms": 426.58, "endpoint": null, "details": { "configured": true, "provider": "tavily" } },
-      { "name": "nominatim", "kind": "maps", "configured": true, "healthy": true, "latency_ms": 140.17, "endpoint": null, "details": { "configured": true, "provider": "nominatim" } },
-      { "name": "overpass", "kind": "maps", "configured": true, "healthy": true, "latency_ms": 1214.3, "endpoint": null, "details": { "configured": true, "provider": "overpass" } }
-    ]
-  },
-  "meta": { "request_id": "…" }
-}
-```
-
-**Notes** — **Use this at app startup to decide which features to show.** A deployment without a
-Tavily key reports `tavily.configured = false`; hide the web-search UI rather than letting the user
-hit a `503`. Unconfigured providers are never probed, so this call stays fast. `required` failures
-mean the whole API is degraded; `optional` failures degrade one feature.
-
----
-
-### 17.3 Authentication
-
-#### Register an account
-
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/auth/register` |
-| **Description** | Creates an account and signs the new user in. |
-| **Auth / Role** | None / — |
-| **Headers** | `Content-Type: application/json` |
-| **Request body** | `RegisterRequest` |
-| **Status codes** | `201`, `409`, `422` |
-| **Response** | `AuthenticatedResponse` |
-
-**Request body**
-
-| Field | Type | Required | Validation |
-| --- | --- | --- | --- |
-| `email` | `string` | Yes | Valid email address, ≤ 320 chars, stored lower-cased, must be unused |
-| `username` | `string` | Yes | 3–50 chars, pattern `^[a-zA-Z0-9][a-zA-Z0-9._-]*$`, must be unused |
-| `password` | `string` | Yes | 8–128 chars; ≥1 uppercase, ≥1 lowercase, ≥1 digit, ≥1 special; no leading/trailing whitespace; not a commonly used password |
-| `full_name` | `string \| null` | No | 1–120 chars |
-
-**Example request**
-
-```bash
-curl -X POST http://127.0.0.1:8000/api/v1/auth/register \
+curl -X POST http://localhost:8000/api/v1/auth/register \
   -H 'Content-Type: application/json' \
-  -d '{"email":"ali@example.com","username":"ali","password":"Str0ng!Passw0rd","full_name":"Ali Raza"}'
+  -d '{
+    "email": "mubashir@example.com",
+    "username": "mubashir",
+    "password": "Str0ng!Passw0rd",
+    "full_name": "Mubashir Gul"
+  }'
 ```
 
-**Example success response** (`201`)
+**`201` — `AuthenticatedResponse`**
 
 ```json
 {
   "success": true,
   "message": "Account created successfully.",
   "data": {
-    "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9…",
-    "refresh_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9…",
+    "access_token": "eyJhbGciOiJIUzI1NiIs…",
+    "refresh_token": "eyJhbGciOiJIUzI1NiIs…",
     "token_type": "bearer",
     "expires_in": 1800,
     "refresh_expires_in": 2592000,
     "user": {
-      "id": "fecc2c80-888d-4cc7-81a7-0757f6b1d7b3",
-      "email": "ali@example.com",
-      "username": "ali",
-      "full_name": "Ali Raza",
+      "id": "6f1c9a2e-1f4b-4a2c-9c3d-8b7a5e2f1d90",
+      "email": "mubashir@example.com",
+      "username": "mubashir",
+      "full_name": "Mubashir Gul",
       "is_active": true,
       "is_verified": false,
+      "role": "user",
       "is_superuser": false,
+      "onboarding_completed": false,
       "last_login": null,
-      "created_at": "2026-08-03T22:34:30.016163Z",
-      "updated_at": "2026-08-03T22:34:30.016175Z"
+      "created_at": "2026-08-05T20:14:22.481Z",
+      "updated_at": "2026-08-05T20:14:22.481Z"
     }
   },
   "meta": { "request_id": "…" }
 }
 ```
 
-**Example error response** (`409`)
+**Errors** — `409 user_already_exists` (email or username taken) · `422 validation_error` ·
+`422 weak_password`
 
-```json
-{
-  "success": false,
-  "message": "An account with this email address already exists.",
-  "data": null,
-  "meta": { "request_id": "…", "error": { "code": "user_already_exists", "message": "An account with this email address already exists." } }
-}
-```
-
-**Example error response** (`422`, weak password)
-
-```json
-{
-  "success": false,
-  "message": "The password does not meet the security requirements.",
-  "data": null,
-  "meta": {
-    "request_id": "…",
-    "error": {
-      "code": "weak_password",
-      "message": "The password does not meet the security requirements.",
-      "details": [
-        { "field": "password", "message": "Must contain an uppercase letter.", "type": "weak_password" },
-        { "field": "password", "message": "Must contain a special character.", "type": "weak_password" }
-      ]
-    }
-  }
-}
-```
-
-**Notes** — Store both tokens immediately; no separate login call is needed. `is_verified` starts
-`false`; email verification is not part of v1 and does not block usage. Validate the password in the
-browser against the same rules to avoid a round-trip.
+> **Frontend notes.** `expires_in` and `refresh_expires_in` are **seconds**. Compute absolute
+> expiry once at receipt rather than re-deriving it. A new account has
+> `onboarding_completed: false` — send them through the onboarding flow.
 
 ---
 
-#### Sign in
+### `POST /api/v1/auth/login`
 
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/auth/login` |
-| **Description** | Verifies credentials and returns an access/refresh pair. |
-| **Auth / Role** | None / — |
-| **Request body** | `LoginRequest` |
-| **Status codes** | `200`, `401`, `403`, `422` |
-| **Response** | `AuthenticatedResponse` |
+Verifies credentials and returns a token pair. **Public.**
 
-**Request body**
+**Request body — `LoginRequest`**
 
-| Field | Type | Required | Validation |
-| --- | --- | --- | --- |
-| `email` | `string` | Yes | 3–320 chars. **Accepts an email address or a username.** |
-| `password` | `string` | Yes | 1–1024 chars |
-
-**Example request**
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `email` | string | ✅ | 3–320 | Email address **or username** |
+| `password` | string | ✅ | 1–1024 | Clear-text password |
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/v1/auth/login \
+curl -X POST http://localhost:8000/api/v1/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"email":"ali@example.com","password":"Str0ng!Passw0rd"}'
+  -d '{"email": "mubashir@example.com", "password": "Str0ng!Passw0rd"}'
 ```
 
-**Example error response** (`401`)
+**`200`** — same `AuthenticatedResponse` shape as register.
 
-```json
-{
-  "success": false,
-  "message": "Incorrect email or password.",
-  "data": null,
-  "meta": { "request_id": "f31dd22e-641d-49f1-a263-c470034022fb", "error": { "code": "invalid_credentials", "message": "Incorrect email or password." } }
-}
-```
+**Errors** — `401 invalid_credentials` · `403 inactive_user`
 
-**Notes** — Unknown account and wrong password are indistinguishable by design. `403 inactive_user`
-means the account exists but is suspended or closed. `last_login` is stamped on success.
+> An unknown account and a wrong password are reported **identically**, and the password is
+> verified even when no account matches, so neither the error nor the response time reveals
+> whether an address is registered. Do not try to distinguish them in your UI.
 
 ---
 
-#### Refresh the token pair
+### `POST /api/v1/auth/refresh`
 
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/auth/refresh` |
-| **Description** | Exchanges a refresh token for a new pair. |
-| **Auth / Role** | None (the refresh token *is* the credential) / — |
-| **Request body** | `RefreshTokenRequest` — `{ "refresh_token": "…" }` (required, min length 1) |
-| **Status codes** | `200`, `401`, `403`, `422` |
-| **Response** | `TokenResponse` |
+Exchanges a refresh token for a new pair, rotating the old one. **Public** — it authenticates
+with the refresh token in the body, not a header.
 
-**Example success response**
+**Request body — `RefreshTokenRequest`**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `refresh_token` | string | ✅ | A valid, unrotated refresh token |
+
+**`200` — `TokenResponse`**
 
 ```json
 {
   "success": true,
   "message": "Token refreshed successfully.",
   "data": {
-    "access_token": "eyJ…",
-    "refresh_token": "eyJ…",
+    "access_token": "eyJhbGciOi…",
+    "refresh_token": "eyJhbGciOi…",
     "token_type": "bearer",
     "expires_in": 1800,
     "refresh_expires_in": 2592000
@@ -1055,4037 +666,2678 @@ means the account exists but is suspended or closed. `last_login` is stamped on 
 }
 ```
 
-**Notes** — **Refresh tokens rotate.** The presented token is revoked; persist the new pair before
-issuing another request. Concurrent refreshes race — serialise them behind a single in-flight
-promise (see [§21.2](#212-token-refresh-flow)).
+**Errors** — `401 invalid_token` (malformed, wrong type, or names no recorded session) ·
+`401 expired_token` · `401 revoked_token` (**already rotated — a replay**) · `403 inactive_user`
+
+> **Replace both tokens.** The old refresh token is dead the moment this returns.
 
 ---
 
-#### Sign out
+### `POST /api/v1/auth/logout`
 
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/auth/logout` |
-| **Description** | Revokes the access token used for the call, and the refresh token when supplied. |
-| **Auth / Role** | Token / — |
-| **Request body** | `LogoutRequest` — `{ "refresh_token": "…" \| null }` (body required, field optional) |
-| **Status codes** | `200`, `401`, `422` |
-| **Response** | `OperationResult` |
+Revokes the access token that authorised the call, and the refresh token when one is supplied.
+🔒 **Auth required.**
 
-```json
-{ "success": true, "message": "Signed out successfully.", "data": { "detail": "Signed out successfully." }, "meta": { "request_id": "…" } }
-```
+**Request body — `LogoutRequest`**
 
-**Notes** — Send an empty object `{}` if you have no refresh token to revoke, but prefer sending it.
-Clear local storage regardless of the response — a failed logout must not trap the user.
-
----
-
-#### Get the current user
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/auth/me` |
-| **Description** | Returns the account the access token was issued for. |
-| **Auth / Role** | Token / — |
-| **Status codes** | `200`, `401` |
-| **Response** | `CurrentUserResponse` |
-
-**Notes** — Works for a deactivated account, so the UI can render a suspended-account screen. For
-the full profile (bio, avatar, locale) use `GET /users/me`.
-
----
-
-#### Change the current password
-
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/auth/change-password` |
-| **Description** | Replaces the password after verifying the current one. |
-| **Auth / Role** | Active / — |
-| **Request body** | `ChangePasswordRequest` |
-| **Status codes** | `200`, `401`, `403`, `422` |
-| **Response** | `OperationResult` |
-
-| Field | Type | Required | Validation |
+| Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `current_password` | `string` | Yes | 1–1024 chars |
-| `new_password` | `string` | Yes | Same policy as registration (8–128, four character classes) |
+| `refresh_token` | string \| null | — | Also end the session this token belongs to |
 
-**Notes** — `401 invalid_credentials` means the current password was wrong; `422 weak_password`
-means the new one failed policy. Prompt the user to sign in again on other devices.
+**`200` — `OperationResult`** → `{ "detail": "Signed out successfully." }`
 
----
-
-#### Request a password reset
-
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/auth/forgot-password` |
-| **Description** | Issues a single-use reset token for a registered address. |
-| **Auth / Role** | None / — |
-| **Request body** | `ForgotPasswordRequest` — `{ "email": "…" }` (valid email, ≤ 320 chars) |
-| **Status codes** | `200`, `422` |
-| **Response** | `PasswordResetIssued` |
-
-```json
-{
-  "success": true,
-  "message": "If the address is registered, a reset link has been sent.",
-  "data": { "email_sent": true, "expires_in": 1800, "reset_token": "…" },
-  "meta": { "request_id": "…" }
-}
-```
-
-**Notes** — The response is **identical whether or not the address exists**, so the endpoint cannot
-enumerate accounts. `reset_token` is included **only outside production** (no mail transport is
-configured yet); in production it is `null` and the token is delivered by email. Issuing a new token
-invalidates any outstanding one for that account.
+> Sign-out is **best-effort**: an already-expired or unusable refresh token does not turn
+> signing out into an error. Always clear local tokens regardless of the response.
 
 ---
 
-#### Reset a password
+### `GET /api/v1/auth/me`
 
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/auth/reset-password` |
-| **Description** | Completes a reset using the token from `/auth/forgot-password`. |
-| **Auth / Role** | None / — |
-| **Request body** | `ResetPasswordRequest` |
-| **Status codes** | `200`, `401`, `403`, `422` |
-| **Response** | `OperationResult` |
+Returns the account the access token was issued for. 🔒 **Auth required.**
 
-| Field | Type | Required | Validation |
-| --- | --- | --- | --- |
-| `token` | `string` | Yes | Min length 1; single-use; expires (default 30 min) |
-| `new_password` | `string` | Yes | Same policy as registration |
+**`200` — `CurrentUserResponse`**
 
-**Notes** — `401 invalid_token` / `401 expired_token` mean the link is stale; send the user back to
-"forgot password".
-
----
-
-### 17.4 Users
-
-#### Get my profile
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/users/me` |
-| **Description** | Full profile of the signed-in account. |
-| **Auth / Role** | Token / — |
-| **Status codes** | `200`, `401` |
-| **Response** | `UserResponse` |
-
-**Example success response** (live capture)
-
-```json
-{
-  "success": true,
-  "message": "Profile retrieved.",
-  "data": {
-    "id": "fecc2c80-888d-4cc7-81a7-0757f6b1d7b3",
-    "created_at": "2026-08-03T22:34:30.016163Z",
-    "updated_at": "2026-08-03T22:34:30.016175Z",
-    "email": "ali@example.com",
-    "username": "ali",
-    "full_name": "Ali Raza",
-    "first_name": null,
-    "last_name": null,
-    "display_name": "Ali Raza",
-    "bio": null,
-    "profile_picture_url": null,
-    "country": null,
-    "city": null,
-    "timezone": "UTC",
-    "language": "en",
-    "is_active": true,
-    "is_verified": false,
-    "is_superuser": false,
-    "last_login": null,
-    "deleted_at": null
-  },
-  "meta": { "request_id": "…" }
-}
-```
-
-**Notes** — Readable by a deactivated account (unlike the rest of `/users`). `display_name` is
-derived server-side — prefer it over composing names in the UI.
-
----
-
-#### Update my profile
-
-| | |
-| --- | --- |
-| **Method / Route** | `PATCH /api/v1/users/me` |
-| **Description** | Partial update; only fields present in the body are written. |
-| **Auth / Role** | Active / — |
-| **Request body** | `UpdateUserRequest` |
-| **Status codes** | `200`, `401`, `403`, `409`, `422` |
-| **Response** | `UserResponse` |
-
-| Field | Type | Validation |
+| Field | Type | Description |
 | --- | --- | --- |
-| `first_name` | `string \| null` | 1–60 chars |
-| `last_name` | `string \| null` | 1–60 chars |
-| `bio` | `string \| null` | ≤ 500 chars |
-| `country` | `string \| null` | ISO 3166-1 alpha-2 code |
-| `city` | `string \| null` | 1–100 chars |
-| `timezone` | `string \| null` | IANA timezone name, 1–64 chars |
-| `language` | `string \| null` | ≤ 10 chars, e.g. `en`, `ur-PK` |
-| `username` | `string \| null` | 3–50 chars, must be unused |
-| `email` | `string \| null` | Valid address, ≤ 320 chars, must be unused |
+| `id` | string (uuid) | Account identifier |
+| `email` | string | Email address |
+| `username` | string | Public handle |
+| `full_name` | string \| null | Display name |
+| `is_active` | boolean | Whether the account may be used |
+| `is_verified` | boolean | Whether the address has been confirmed |
+| `role` | `user` \| `support_agent` \| `admin` | Authorisation role |
+| `is_superuser` | boolean | Derived from `role` |
+| `onboarding_completed` | boolean | Whether the first-run flow is finished |
+| `last_login` | string (date-time) \| null | Most recent sign-in, UTC |
+| `created_at` · `updated_at` | string (date-time) | UTC |
 
-**Example request**
-
-```bash
-curl -X PATCH http://127.0.0.1:8000/api/v1/users/me \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"first_name":"Mubashir","last_name":"Gul","bio":"Building Queryly.","city":"Karachi","country":"PK","timezone":"Asia/Karachi","language":"en"}'
-```
-
-**Example error response** (`409`)
-
-```json
-{ "success": false, "message": "This username is already taken.", "data": null,
-  "meta": { "request_id": "…", "error": { "code": "user_already_exists", "message": "This username is already taken." } } }
-```
-
-**Notes** — **Omitting a field leaves it untouched; sending `null` clears it.** Changing the email
-address resets `is_verified` to `false`.
+> `GET /api/v1/users/me` returns a **richer** profile (bio, picture, location, preferences).
+> Use this one for a cheap identity check, that one to render a profile page.
 
 ---
 
-#### Get my account information
+### `POST /api/v1/auth/change-password`
 
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/users/me/account` |
-| **Description** | Account status and preferences, without profile content. |
-| **Auth / Role** | Token / — |
-| **Status codes** | `200`, `401` |
-| **Response** | `AccountInfoResponse` |
+Replaces the password after verifying the current one. 🔒 **Auth required.**
+
+**Request body — `ChangePasswordRequest`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `current_password` | string | ✅ | 1–1024 |
+| `new_password` | string | ✅ | 8–128, all four character classes, must differ from the current one |
+
+**`200` — `PasswordChangeResult`**
 
 ```json
 {
   "success": true,
-  "message": "Account information retrieved.",
+  "message": "Password changed successfully.",
   "data": {
-    "id": "fecc2c80-888d-4cc7-81a7-0757f6b1d7b3",
-    "email": "ali@example.com",
-    "username": "ali",
-    "is_active": true,
-    "is_verified": false,
-    "is_superuser": false,
-    "is_deleted": false,
-    "timezone": "UTC",
-    "language": "en",
-    "has_profile_picture": false,
-    "last_login": null,
-    "created_at": "2026-08-03T22:34:30.016163Z",
-    "updated_at": "2026-08-03T22:34:30.016175Z",
-    "deleted_at": null
+    "detail": "Password changed successfully. Other devices have been signed out.",
+    "sessions_revoked": 2
   },
   "meta": { "request_id": "…" }
 }
 ```
 
-**Notes** — This is the settings-page payload. `is_superuser` decides whether to render the admin
-navigation.
+**Errors** — `401 invalid_credentials` (wrong current password) · `422 weak_password`
+
+> **Every other session is ended.** If the password was changed because it was compromised,
+> leaving the attacker's refresh token alive would defeat the point. The caller's own **access**
+> token keeps working until it expires; their **refresh** token does not — so either keep the
+> pair you already hold until it expires, or sign in again. Show `sessions_revoked` to the user.
 
 ---
 
-#### Upload my profile picture
+### `POST /api/v1/auth/forgot-password`
 
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/users/me/profile-picture` |
-| **Description** | Stores a profile picture for the signed-in account. |
-| **Auth / Role** | Active / — |
-| **Headers** | `Content-Type: multipart/form-data` (set automatically by `FormData`) |
-| **Request body** | Form field `file` — the image |
-| **Status codes** | `201`, `401`, `403`, `413`, `422` |
-| **Response** | `ProfileImageResponse` |
+Issues a single-use reset link. **Public.**
 
-**Validation** — JPEG, PNG or WEBP, ≤ 5 MB, format determined from the file's magic bytes.
+**Request body — `ForgotPasswordRequest`** → `{ "email": "user@example.com" }`
+
+**`200` — `PasswordResetIssued`**
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `email_sent` | boolean | Always `true` |
+| `expires_in` | integer | Link lifetime in seconds (`1800`) |
+| `reset_token` | string \| null | The token itself — **non-production only**; `null` in production |
+
+> The response is **identical whether or not the address is registered**. Never branch on it.
+> Issuing a new link invalidates any outstanding one, so a mailbox holding three reset emails
+> has exactly one that works — the newest.
+
+---
+
+### `POST /api/v1/auth/reset-password`
+
+Completes a reset. **Public.**
+
+**Request body — `ResetPasswordRequest`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `token` | string | ✅ | ≥ 1 — from the link |
+| `new_password` | string | ✅ | 8–128, all four character classes |
+
+**`200` — `PasswordChangeResult`** → `{ "detail": "…", "sessions_revoked": 3 }`
+
+**Errors** — `401 invalid_token` (never issued) · `401 revoked_token` (already used or expired) ·
+`404 user_not_found` · `403 inactive_user` · `422 weak_password`
+
+> **Every session is ended**, including the one that requested the reset. Send the user to sign in.
+
+---
+
+### `POST /api/v1/auth/verify-email/request`
+
+Sends a verification link for the signed-in account. 🔒 **Auth required.** No request body.
+
+**`200` — `EmailVerificationIssued`**
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `email_sent` | boolean | Whether a link was sent |
+| `already_verified` | boolean | `true` when the address was already confirmed and nothing was sent |
+| `expires_in` | integer | Link lifetime in seconds (`172800` = 48 h) |
+| `verification_token` | string \| null | **Non-production only** |
+
+---
+
+### `POST /api/v1/auth/verify-email`
+
+Confirms an address from the mailed token. **Public.**
+
+**Request body — `VerifyEmailRequest`** → `{ "token": "…" }`
+
+**`200` — `CurrentUserResponse`** with `is_verified: true`.
+
+**Errors** — `401 invalid_token` (never issued, **or the address has changed since**) ·
+`401 revoked_token` (already used or expired) · `404 user_not_found`
+
+---
+
+### `GET /api/v1/auth/sessions`
+
+Lists live sessions — one per refresh token that has not been rotated, revoked or expired.
+🔒 **Auth required.**
+
+**`200` — `SessionResponse[]`**
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `id` | string (uuid) | Session identifier |
+| `user_agent` | string \| null | Client that opened it |
+| `created_at` | string (date-time) | When it was opened, UTC |
+| `expires_at` | string (date-time) | When it expires, UTC |
+
+> Newest first. A session the user does not recognise is a signal to change their password,
+> which ends all of them.
+
+---
+
+### `POST /api/v1/auth/sessions/revoke-all`
+
+Ends every session, **including the current one**. 🔒 **Auth required.** No request body.
+
+**`200` — `PasswordChangeResult`** → `{ "detail": "Signed out everywhere.", "sessions_revoked": 4 }`
+
+> Clear local tokens and route to sign-in immediately after this succeeds.
+
+---
+
+## Module · Users
+
+`/api/v1/users` — 8 self-service endpoints. (Three further admin-only routes live under this
+prefix and are documented under [Administration](#module--administration).)
+
+| Method | Path | Auth | Summary |
+| --- | --- | --- | --- |
+| `GET` | `/users/me` | ✅ | Get my profile |
+| `PATCH` | `/users/me` | ✅ | Update my profile |
+| `DELETE` | `/users/me` | ✅ | Close my account |
+| `GET` | `/users/me/account` | ✅ | Get my account information |
+| `POST` | `/users/me/deactivate` | ✅ | Deactivate my account |
+| `POST` | `/users/me/profile-picture` | ✅ | Upload my profile picture |
+| `DELETE` | `/users/me/profile-picture` | ✅ | Remove my profile picture |
+| `GET` | `/users/{user_id}` | ✅ | Get a public profile |
+
+---
+
+### `GET /api/v1/users/me`
+
+The full profile of the signed-in account. 🔒 **Auth required.**
+
+**`200` — `UserResponse`**
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `id` | string (uuid) | Account identifier |
+| `email` · `username` | string | Identity |
+| `full_name` · `first_name` · `last_name` | string \| null | Names |
+| `display_name` | string | Best available name — structured name, else `full_name`, else the handle |
+| `bio` | string \| null | Short self-description (≤ 500) |
+| `profile_picture_url` | string \| null | Public URL, resolved from the stored key |
+| `country` | string \| null | ISO 3166-1 alpha-2 |
+| `city` | string \| null | City of residence |
+| `timezone` | string | IANA name, default `UTC` |
+| `language` | string | BCP 47 tag, default `en` |
+| `theme` | `light` \| `dark` \| `system` | Colour scheme |
+| `accent_color` | string | Accent palette |
+| `is_active` · `is_verified` | boolean | Account state |
+| `role` | UserRole | Authorisation role |
+| `is_superuser` | boolean | Derived from `role` |
+| `onboarding_completed` | boolean | First-run flow finished |
+| `last_login` | string (date-time) \| null | UTC |
+| `deleted_at` | string (date-time) \| null | Soft-deletion time when closed |
+| `created_at` · `updated_at` | string (date-time) | UTC |
+
+---
+
+### `PATCH /api/v1/users/me`
+
+Partial profile update. **Only the keys present are written.** 🔒 **Auth required.**
+
+**Request body — `UpdateUserRequest`** (at least one field required)
+
+| Field | Type | Constraints | Description |
+| --- | --- | --- | --- |
+| `first_name` · `last_name` | string \| null | ≤ 60 | Given / family name |
+| `bio` | string \| null | ≤ 500 | Short self-description |
+| `country` | string \| null | 2 chars | ISO 3166-1 alpha-2 |
+| `city` | string \| null | ≤ 100 | City of residence |
+| `timezone` | string \| null | Valid IANA name | Validated against the system tz database |
+| `language` | string \| null | `^[a-z]{2}(-[a-z0-9]{2,8})?$` | BCP 47 tag |
+| `username` | string \| null | 3–50, unique | New handle |
+| `email` | string \| null | valid, unique | New address |
+
+```bash
+curl -X PATCH http://localhost:8000/api/v1/users/me \
+  -H "Authorization: Bearer $ACCESS" -H 'Content-Type: application/json' \
+  -d '{"first_name":"Mubashir","city":"Karachi","timezone":"Asia/Karachi"}'
+```
+
+**`200` — `UserResponse`** · **Errors** — `409 user_already_exists` · `422 validation_error`
+
+> Sending an empty body is rejected. Changing `email` does **not** re-verify automatically —
+> `is_verified` stays as it was and any outstanding verification link is invalidated; request a
+> new one.
+> **Theme, accent, language and timezone are also writable through `PATCH /api/v1/settings`**,
+> which is the better place for them since it covers every preference in one call.
+
+---
+
+### `GET /api/v1/users/me/account`
+
+Account status and preferences without the profile content. 🔒 **Auth required.**
+
+**`200` — `AccountInfoResponse`** — `id`, `email`, `username`, `is_active`, `is_verified`,
+`role`, `is_superuser`, `is_deleted`, `onboarding_completed`, `timezone`, `language`, `theme`,
+`accent_color`, `has_profile_picture`, `last_login`, `created_at`, `updated_at`, `deleted_at`.
+
+---
+
+### `POST /api/v1/users/me/profile-picture`
+
+Uploads and sets a profile picture. 🔒 **Auth required.** `multipart/form-data`.
+
+| Part | Type | Required | Description |
+| --- | --- | --- | --- |
+| `file` | binary | ✅ | JPG, PNG or WEBP, ≤ 5 MB |
+
+**`200` — `ProfileImageResponse`** → `profile_picture_url`, `content_type`, `size_bytes`,
+`uploaded_at`.
+
+**Errors** — `413 file_too_large` · `422 invalid_image`
+
+> The format is read from the file's **bytes**, not the declared `Content-Type`. See
+> [File uploads](#file-uploads).
+> `POST /api/v1/upload/avatar` does the same thing and additionally raises a notification and an
+> activity entry. Prefer it for new work.
+
+---
+
+### `DELETE /api/v1/users/me/profile-picture`
+
+Removes the picture and deletes the stored file. 🔒 **Auth required.**
+**`200` — `OperationResult`**
+
+---
+
+### `POST /api/v1/users/me/deactivate`
+
+Deactivates the account without deleting anything. 🔒 **Auth required.**
+**`200` — `OperationResult`**
+
+> Reversible only by an administrator (`POST /api/v1/users/{user_id}/reactivate`). Every
+> subsequent protected request returns `403 inactive_user`.
+
+---
+
+### `DELETE /api/v1/users/me`
+
+Closes the account — a **soft delete**. 🔒 **Auth required.**
+
+**Request body — `DeleteAccountRequest`**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `password` | string | ✅ | Current password — a stolen access token alone cannot destroy an account |
+| `confirm` | boolean | ✅ | Must be `true` |
+| `reason` | string \| null | — | Optional feedback (≤ 500) |
+
+**`200` — `OperationResult`** · **Errors** — `401 invalid_credentials` · `422` when `confirm` is not `true`
+
+> The row is **not** removed: conversations, tickets and history stay intact and the audit trail
+> survives. Tokens are invalidated. Clear local state and route to sign-in.
+
+---
+
+### `GET /api/v1/users/{user_id}`
+
+Another user's public profile. 🔒 **Auth required.**
+
+| Parameter | In | Type | Description |
+| --- | --- | --- | --- |
+| `user_id` | path | uuid | Account to read |
+
+**`200` — `PublicUserResponse`** → `username`, `display_name`, `bio`, `profile_picture_url`,
+`country`, `city`, `member_since`.
+
+> Deliberately omits the email address, every flag, and all audit timestamps. A closed or
+> deactivated account reports **404**, not 403.
+
+---
+
+## Module · Settings, onboarding & app config
+
+5 endpoints. Note these sit at the **root** of `/api/v1`, not under `/users`.
+
+| Method | Path | Auth | Summary |
+| --- | --- | --- | --- |
+| `GET` | `/settings` | ✅ | Get my settings |
+| `PATCH` | `/settings` | ✅ | Update my settings |
+| `GET` | `/onboarding` | ✅ | Get onboarding status |
+| `POST` | `/onboarding/complete` | ✅ | Complete onboarding |
+| `GET` | `/app/config` | — | Application configuration |
+
+---
+
+### `GET /api/v1/settings`
+
+Every preference the account holds. 🔒 **Auth required.**
+
+**`200` — `SettingsResponse`**
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `theme` | `light` \| `dark` \| `system` | `system` | Colour scheme |
+| `accent_color` | string | `indigo` | One of `supported_accent_colors` from `/app/config` |
+| `language` | string | `en` | BCP 47 tag |
+| `timezone` | string | `UTC` | IANA name |
+| `sidebar_collapsed` | boolean | `false` | Whether the sidebar starts collapsed |
+| `animations_enabled` | boolean | `true` | Whether transitions are animated |
+| `notifications_enabled` | boolean | `true` | Whether notifications are delivered |
+| `sound_enabled` | boolean | `true` | Whether notifications play a sound |
+| `image_quality` | `low` \| `standard` \| `high` | `standard` | Fidelity for generated images |
+| `search_radius_meters` | integer | `5000` | Default nearby-search radius (100–50000) |
+| `ai_model` | string \| null | `null` | Preferred chat model; `null` follows the deployment default |
+
+> A user who has never opened the settings screen gets a **complete object of defaults**, not an
+> empty one — you never have to handle a missing field.
+
+---
+
+### `PATCH /api/v1/settings`
+
+Partial update. **Only the keys present are written**, so sending one toggle does not reset the
+rest. 🔒 **Auth required.**
+
+**Request body — `UpdateSettingsRequest`** — every field from `SettingsResponse`, all optional,
+at least one required.
+
+```bash
+curl -X PATCH http://localhost:8000/api/v1/settings \
+  -H "Authorization: Bearer $ACCESS" -H 'Content-Type: application/json' \
+  -d '{"theme":"dark","accent_color":"violet","sidebar_collapsed":true}'
+```
+
+**`200`** — the **complete** `SettingsResponse`, not just what changed. `message` reports how
+many settings were updated.
+
+**Errors** — `422 validation_error`
+
+An unsupported accent is rejected explicitly:
+
+```json
+{
+  "field": "body.accent_color",
+  "message": "Value error, unsupported accent colour; choose one of: indigo, violet, blue, cyan, emerald, amber, orange, rose, slate",
+  "type": "value_error"
+}
+```
+
+> **Changing `theme` or `accent_color` raises a notification and an activity entry** in the
+> background. The other preferences do not.
+> Because the response is the whole object, use it to replace your local settings store outright.
+
+---
+
+### `GET /api/v1/onboarding`
+
+Whether the first-run flow still needs showing. 🔒 **Auth required.**
+
+**`200` — `OnboardingStatus`**
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `completed` | boolean | Once `true`, never ask again |
+| `steps` | `OnboardingStep[]` | `{ key, title, description }` — currently `profile`, `preferences`, `location`, `explore` |
+
+---
+
+### `POST /api/v1/onboarding/complete`
+
+Marks the flow finished. **Idempotent.** 🔒 **Auth required.** No request body.
+**`200` — `OnboardingStatus`** with `completed: true`.
+
+---
+
+### `GET /api/v1/app/config`
+
+Everything a client needs at boot. **Public.**
+
+**`200` — `AppConfigResponse`** (live values):
 
 ```json
 {
   "success": true,
-  "message": "Profile picture uploaded successfully.",
+  "message": "Application configuration retrieved.",
   "data": {
-    "profile_picture_url": "/media/profiles/fecc2c80-…/avatar.png",
-    "content_type": "image/png",
-    "size_bytes": 184320,
-    "uploaded_at": "2026-08-03T22:40:11.204Z"
+    "app_name": "Queryly",
+    "version": "1.0.0",
+    "environment": "development",
+    "api_prefix": "/api/v1",
+    "max_upload_size_mb": 5.0,
+    "supported_languages": ["en", "ur", "ar", "fr", "es"],
+    "supported_themes": ["light", "dark", "system"],
+    "supported_accent_colors": ["indigo","violet","blue","cyan","emerald","amber","orange","rose","slate"],
+    "image_quality_options": ["low", "standard", "high"],
+    "default_search_radius_meters": 5000,
+    "min_search_radius_meters": 100,
+    "max_search_radius_meters": 50000,
+    "features": {
+      "ai_chat": true,
+      "web_search": true,
+      "maps": true,
+      "image_generation": true,
+      "streaming": true
+    }
   },
   "meta": { "request_id": "…" }
 }
 ```
 
-**Example error response** (`413`)
-
-```json
-{ "success": false, "message": "The image must be at most 5.0 MB.", "data": null,
-  "meta": { "request_id": "…", "error": { "code": "file_too_large", "message": "The image must be at most 5.0 MB.", "details": { "max_size_bytes": 5242880 } } } }
-```
-
-**Notes** — `profile_picture_url` may be relative (local storage, served under `/media`) or absolute
-(object storage). Resolve relative URLs against the API base URL. The previous picture is deleted
-automatically. See [§19](#19-file-upload-integration-guide) for a `FormData` example.
+> **Fetch this once at boot and cache it.** Build theme pickers, accent swatches, language
+> menus, upload validators and radius sliders from it rather than hard-coding lists that drift
+> from the server. Hide features whose flag is `false` — `ai_chat` and `web_search` are `false`
+> when no provider key is configured.
+> The payload is an **allow-list**, hand-picked field by field, so a credential added to the
+> settings object can never appear here.
 
 ---
 
-#### Remove my profile picture
+## Module · AI Chat
 
-| | |
-| --- | --- |
-| **Method / Route** | `DELETE /api/v1/users/me/profile-picture` |
-| **Description** | Detaches and deletes the profile picture. |
-| **Auth / Role** | Active / — |
-| **Status codes** | `200`, `401`, `403` |
-| **Response** | `UserResponse` (with `profile_picture_url: null`) |
+`/api/v1/chat` — 19 endpoints. Conversations backed by Groq, with streaming, editing,
+regeneration, search and usage accounting.
 
----
+**Every route in this module is rate-limited at the AI allowance** (20/min, 300/hour).
 
-#### Deactivate my account
-
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/users/me/deactivate` |
-| **Description** | Suspends the account without closing it. |
-| **Auth / Role** | Active / — |
-| **Status codes** | `200`, `401`, `403` |
-| **Response** | `OperationResult` |
-
-**Notes** — `is_active` becomes `false`, `deleted_at` stays `null`, and the caller's tokens are
-revoked. Sign-in is refused until an administrator reactivates the account
-(`POST /users/{user_id}/reactivate`). Warn the user that they cannot undo this themselves.
-
----
-
-#### Close my account
-
-| | |
-| --- | --- |
-| **Method / Route** | `DELETE /api/v1/users/me` |
-| **Description** | Closes the signed-in account (soft delete). |
-| **Auth / Role** | Active / — |
-| **Request body** | `DeleteAccountRequest` |
-| **Status codes** | `200`, `401`, `403`, `422` |
-| **Response** | `OperationResult` |
-
-| Field | Type | Required | Validation |
+| Method | Path | Auth | Summary |
 | --- | --- | --- | --- |
-| `password` | `string` | Yes | 8–128 chars; the account's current password |
-| `confirm` | `boolean` | Yes in practice | Must be `true`; defaults to `false`, which fails with `422` |
-| `reason` | `string \| null` | No | ≤ 500 chars of feedback |
+| `POST` | `/chat` | ✅ | Send a message |
+| `POST` | `/chat/stream` | ✅ | Send a message and stream the reply |
+| `POST` | `/chat/conversations` | ✅ | Create a conversation |
+| `GET` | `/chat/conversations` | ✅ | List my conversations |
+| `DELETE` | `/chat/conversations` | ✅ | Delete all my conversations |
+| `GET` | `/chat/conversations/statistics` | ✅ | My chat usage |
+| `GET` | `/chat/conversations/{id}` | ✅ | Get a conversation |
+| `PATCH` | `/chat/conversations/{id}` | ✅ | Rename a conversation |
+| `DELETE` | `/chat/conversations/{id}` | ✅ | Delete a conversation |
+| `POST` | `/chat/conversations/{id}/archive` | ✅ | Archive a conversation |
+| `POST` | `/chat/conversations/{id}/restore` | ✅ | Restore an archived conversation |
+| `POST` | `/chat/conversations/{id}/pin` | ✅ | Pin a conversation |
+| `POST` | `/chat/conversations/{id}/unpin` | ✅ | Unpin a conversation |
+| `PUT` | `/chat/conversations/{id}/pin` | ✅ | Set the pinned state from a body |
+| `GET` | `/chat/messages/{conversation_id}` | ✅ | Read a transcript |
+| `PATCH` | `/chat/messages/{message_id}` | ✅ | Edit a message and re-answer |
+| `POST` | `/chat/messages/{conversation_id}/regenerate` | ✅ | Regenerate the last reply |
+| `GET` | `/chat/search` | ✅ | Search my chats |
+| `GET` | `/chat/usage` | ✅ | My model usage |
 
-**Example request**
+### Core objects
+
+**`MessageResponse`**
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `id` | string (uuid) | Message identifier |
+| `conversation_id` | string (uuid) | Thread it belongs to |
+| `role` | `system` \| `user` \| `assistant` \| `tool` | Author |
+| `content` | string | Body, **as Markdown** |
+| `token_count` | integer | Tokens attributed to this message |
+| `model` | string \| null | Model that produced it; `null` on a user message |
+| `latency_ms` | integer \| null | How long the provider took |
+| `attachments` | `AttachmentMetadata[]` | Files carried by the message |
+| `metadata` | object | Structured context about the turn |
+| `edited` | boolean | Whether the body has changed since it was written |
+| `edited_at` | string (date-time) \| null | When it was last edited |
+| `previous_versions` | `MessageRevision[]` | Superseded bodies, oldest first — `{ content, replaced_at }` |
+| `superseded_by_id` | string (uuid) \| null | The reply that replaced this one when it was regenerated |
+| `created_at` · `updated_at` | string (date-time) | UTC |
+
+**`ConversationResponse`**
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `id` · `user_id` | string (uuid) | Identifiers |
+| `title` | string | Human-readable title |
+| `model` | string \| null | Model used most recently |
+| `message_count` | integer | Stored messages |
+| `usage` | `TokenUsageResponse` | Cumulative `{ prompt_tokens, completion_tokens, total_tokens, estimated }` |
+| `last_message_at` | string (date-time) \| null | Orders the sidebar |
+| `is_pinned` · `is_archived` | boolean | Sidebar state |
+| `archived_at` | string (date-time) \| null | When archived |
+| `created_at` · `updated_at` | string (date-time) | UTC |
+
+---
+
+### `POST /api/v1/chat`
+
+Sends a message and waits for the complete reply. 🔒 **Auth required.**
+
+**Request body — `ChatRequest`**
+
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `message` | string | ✅ | ≥ 1 char, ≤ 8000 | The user's message |
+| `conversation_id` | string (uuid) \| null | — | | Continue a thread; omit to start a new one |
+| `model` | string \| null | — | ≤ 100 | Model override |
+| `temperature` | number \| null | — | 0.0–2.0 | Sampling temperature |
+| `max_tokens` | integer \| null | — | 1–32768 | Completion length cap |
+| `title` | string \| null | — | 1–255 | Title for a new thread; derived from the message when omitted |
 
 ```bash
-curl -X DELETE http://127.0.0.1:8000/api/v1/users/me \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"password":"Str0ng!Passw0rd","confirm":true,"reason":"Trying something else"}'
+curl -X POST http://localhost:8000/api/v1/chat \
+  -H "Authorization: Bearer $ACCESS" -H 'Content-Type: application/json' \
+  -d '{"message": "Explain database indexes in two sentences."}'
 ```
 
-**Example success response**
-
-```json
-{ "success": true, "message": "Account closed successfully.", "data": { "detail": "Account closed successfully." }, "meta": { "request_id": "fd59ad30-da93-4052-ad54-cbdffb0cc988" } }
-```
-
-**Notes** — **Soft delete**: `is_active` becomes `false` and `deleted_at` is stamped; conversations,
-searches and bookmarks are retained. Tokens are revoked immediately — clear local state and route
-to the landing page. Omitting `confirm` is the most common integration bug here.
-
----
-
-#### Get a public profile
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/users/{user_id}` |
-| **Description** | What one signed-in user may see about another. |
-| **Auth / Role** | Active / — |
-| **Path parameters** | `user_id` — `UUID`, required |
-| **Status codes** | `200`, `401`, `404`, `422` |
-| **Response** | `PublicUserResponse` |
-
-```json
-{
-  "success": true,
-  "message": "Profile retrieved.",
-  "data": {
-    "username": "ali",
-    "display_name": "Ali Raza",
-    "bio": "Building Queryly.",
-    "profile_picture_url": "/media/profiles/…/avatar.png",
-    "country": "PK",
-    "city": "Karachi",
-    "member_since": "2026-08-03T22:34:30.016163Z"
-  },
-  "meta": { "request_id": "…" }
-}
-```
-
-**Notes** — Email address, account flags, audit timestamps and internal identifiers are withheld.
-Closed and deactivated accounts answer `404`.
-
----
-
-#### Search accounts (admin)
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/users` |
-| **Description** | Lists accounts with pagination, filtering and sorting. |
-| **Auth / Role** | Superuser / **superuser** |
-| **Status codes** | `200`, `401`, `403`, `422` |
-| **Response** | `UserResponse[]` + `meta.pagination` |
-
-**Query parameters**
-
-| Parameter | Type | Default | Description |
-| --- | --- | --- | --- |
-| `q` | `string` (≤200) | — | Matches email, username and name columns, case-insensitively |
-| `is_active` | `boolean` | — | Filter by active state |
-| `is_verified` | `boolean` | — | Filter by verified state |
-| `is_superuser` | `boolean` | — | Filter by privilege |
-| `include_deleted` | `boolean` | `false` | Include closed accounts |
-| `page` | `integer` | `1` | 1-based page |
-| `page_size` | `integer` | `20` | 1–100 |
-| `sort_by` | `string` | `created_at` | `created_at`, `updated_at`, `email`, `username`, `last_login`, `deleted_at` |
-| `sort_order` | `asc \| desc` | `asc` | Direction |
-
-**Notes** — Functionally overlaps `GET /admin/users`; prefer the `/admin` route in new admin UI so
-all administration lives under one prefix.
-
----
-
-#### Account statistics (admin)
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/users/statistics` |
-| **Description** | How many accounts are active, inactive and closed. |
-| **Auth / Role** | Superuser / **superuser** |
-| **Status codes** | `200`, `401`, `403` |
-| **Response** | `Record<string, number>` |
-
-**Notes** — For a fuller breakdown (verified, superusers) use `GET /admin/users/statistics`, which
-returns a typed `UserStatistics`.
-
----
-
-#### Reactivate an account (admin)
-
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/users/{user_id}/reactivate` |
-| **Description** | Reopens a deactivated or closed account. |
-| **Auth / Role** | Superuser / **superuser** |
-| **Path parameters** | `user_id` — `UUID`, required |
-| **Status codes** | `200`, `401`, `403`, `404`, `422` |
-| **Response** | `UserResponse` |
-
-**Notes** — `is_active` becomes `true` and `deleted_at` is cleared. Equivalent to
-`POST /admin/users/{user_id}/enable`, which returns the richer `AdminActionResult`.
-
----
-
-### 17.5 AI Chat
-
-All `/chat` routes are **Active** and carry the tighter per-account allowance
-(**20/min, 300/hour** by default).
-
-Conversations are created implicitly: there is **no `POST /chat/conversations`**. Send a message
-with no `conversation_id` and a conversation is created, titled from the message, and returned.
-
-#### Send a message
-
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/chat` |
-| **Description** | Sends a message to the assistant and waits for the complete reply. |
-| **Auth / Role** | Active / — |
-| **Request body** | `ChatRequest` |
-| **Status codes** | `200`, `401`, `404`, `409`, `422`, `429`, `502`, `503`, `504` |
-| **Response** | `ChatResponse` |
-
-**Request body**
-
-| Field | Type | Required | Validation |
-| --- | --- | --- | --- |
-| `message` | `string` | Yes | Min length 1 |
-| `conversation_id` | `UUID \| null` | No | Omit to start a new conversation |
-| `model` | `string \| null` | No | ≤ 100 chars; overrides the configured model |
-| `temperature` | `number \| null` | No | `0.0…2.0` |
-| `max_tokens` | `integer \| null` | No | `> 0`, ≤ 32768 |
-| `title` | `string \| null` | No | 1–255 chars; only used when creating a conversation |
-
-**Example request**
-
-```bash
-curl -X POST http://127.0.0.1:8000/api/v1/chat \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"message":"Explain database indexes in two sentences."}'
-```
-
-**Example success response**
+**`200` — `ChatResponse`**
 
 ```json
 {
   "success": true,
   "message": "Reply generated.",
   "data": {
-    "conversation_id": "6f1c9a2e-1f4b-4a2c-9c3d-8b7a5e2f1d90",
+    "conversation_id": "32f345fc-fcba-4841-b960-8af690f67860",
     "title": "Explain database indexes",
     "message": {
-      "id": "b3f2…", "created_at": "2026-08-03T22:41:02.113Z", "updated_at": "2026-08-03T22:41:02.113Z",
-      "conversation_id": "6f1c9a2e-1f4b-4a2c-9c3d-8b7a5e2f1d90",
+      "id": "1640a991-d21d-4167-8d35-38d8d9ba8fab",
+      "conversation_id": "32f345fc-fcba-4841-b960-8af690f67860",
       "role": "assistant",
-      "content": "An index is a sorted structure…",
-      "token_count": 128
+      "content": "An index is a lookup structure…",
+      "token_count": 128,
+      "model": "llama-3.3-70b-versatile",
+      "latency_ms": 294,
+      "attachments": [],
+      "metadata": {},
+      "edited": false,
+      "edited_at": null,
+      "previous_versions": [],
+      "superseded_by_id": null,
+      "created_at": "2026-08-05T20:14:22Z",
+      "updated_at": "2026-08-05T20:14:22Z"
     },
-    "user_message": {
-      "id": "a1c0…", "created_at": "2026-08-03T22:41:00.902Z", "updated_at": "2026-08-03T22:41:00.902Z",
-      "conversation_id": "6f1c9a2e-1f4b-4a2c-9c3d-8b7a5e2f1d90",
-      "role": "user",
-      "content": "Explain database indexes in two sentences.",
-      "token_count": 9
-    },
+    "user_message": { "…": "the stored user message" },
     "model": "llama-3.3-70b-versatile",
-    "usage": { "prompt_tokens": 42, "completion_tokens": 128, "total_tokens": 170, "estimated": false },
+    "usage": { "prompt_tokens": 133, "completion_tokens": 6, "total_tokens": 139, "estimated": false },
     "finish_reason": "stop",
-    "latency_ms": 1840.2,
+    "latency_ms": 294.48,
     "created": true
   },
   "meta": { "request_id": "…" }
 }
 ```
 
-**Example error response** (`409`, double-tap)
+**Errors** — `404 conversation_not_found` · `409 duplicate_request` · `429 ai_rate_limited` ·
+`502 ai_provider_error` · `503 ai_unavailable` · `504 ai_timeout`
 
-```json
-{ "success": false, "message": "An identical request is already being processed. Wait for it to finish before retrying.", "data": null,
-  "meta": { "request_id": "…", "error": { "code": "duplicate_request", "message": "An identical request is already being processed. Wait for it to finish before retrying." } } }
-```
-
-**Notes** — Both messages are persisted before the response returns. `created` tells you whether to
-insert a new thread into the sidebar or update an existing one. `usage.estimated` is `true` when the
-provider reported no usage and the count was approximated. A `conversation_id` belonging to another
-account answers `404 conversation_not_found`.
+> `created: true` means this request opened a new thread — insert it into your sidebar.
+> `usage.estimated: true` means the provider reported no usage and it was approximated.
+> Both messages are persisted **before** the response returns.
 
 ---
 
-#### Send a message and stream the reply
+### `POST /api/v1/chat/stream`
 
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/chat/stream` |
-| **Description** | Same as `POST /chat`, but the reply arrives token by token as server-sent events. |
-| **Auth / Role** | Active / — |
-| **Headers** | `Content-Type: application/json`, `Accept: text/event-stream` |
-| **Request body** | `ChatRequest` (identical to `POST /chat`) |
-| **Status codes** | `200` (`text/event-stream`), `401`, `404`, `422`, `429`, `502`, `503`, `504` |
-| **Response** | SSE stream — `start`, `delta`*, `done` \| `error`, then `data: [DONE]` |
+Same as `POST /chat`, but the reply arrives token by token as **server-sent events**. 🔒 **Auth
+required.** Returns `text/event-stream`, **not** the JSON envelope. See
+[Streaming (SSE)](#streaming-sse) for the full protocol and a verified trace.
 
-**Events**
+---
 
-| `event` | Fields | When |
+### `POST /api/v1/chat/conversations`
+
+Opens an **empty** conversation. 🔒 **Auth required.** → `201 Created`
+
+**Request body — `CreateConversationRequest`** (optional) → `{ "title": "Apartment search" }`
+
+**`201` — `ConversationResponse`**
+
+> Most clients do not need this: sending a message without a `conversation_id` creates and
+> titles a thread in one round trip. Use this when the thread must exist before the user has
+> typed — a new-chat screen that needs somewhere to attach a file. An empty conversation is
+> swept away by the retention job if nothing is ever said in it.
+
+---
+
+### `GET /api/v1/chat/conversations`
+
+A page of the signed-in user's conversations. 🔒 **Auth required.**
+
+| Parameter | In | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `q` | query | string | — | Free-text title search (≤ 200) |
+| `archived` | query | boolean | — | Only archived, or only unarchived |
+| `pinned` | query | boolean | — | Only pinned, or only unpinned |
+| `page` · `page_size` · `sort_by` · `sort_order` | query | | | Standard pagination |
+
+`sort_by` accepts `created_at`, `updated_at`, `title`, `last_message_at`.
+
+**`200` — `ConversationResponse[]`** with `meta.pagination`.
+
+> Default order is **pinned first, then most recent activity** — the sidebar order. Only
+> override it with `sort_by` if the user explicitly asks.
+
+---
+
+### `GET /api/v1/chat/conversations/{conversation_id}`
+
+One conversation with a page of its transcript. 🔒 **Auth required.**
+
+**`200` — `ConversationDetailResponse`** — every `ConversationResponse` field plus
+`messages: MessageResponse[]` in chronological order.
+
+**Errors** — `404 conversation_not_found`
+
+---
+
+### `PATCH /api/v1/chat/conversations/{conversation_id}`
+
+Renames a conversation. 🔒 **Auth required.**
+
+**Request body — `RenameConversationRequest`** → `{ "title": "Database indexing notes" }`
+(1–255, not blank)
+
+**`200` — `ConversationResponse`**
+
+---
+
+### `POST .../archive` · `POST .../restore`
+
+Archive hides a thread from the default listing; restore brings it back. 🔒 **Auth required.**
+No request body. **`200` — `ConversationResponse`**
+
+> **Archiving a thread also unpins it.**
+
+---
+
+### `POST .../pin` · `POST .../unpin` · `PUT .../pin`
+
+Pinned threads sort above everything else whatever their last activity. 🔒 **Auth required.**
+
+- `POST .../pin` and `POST .../unpin` take **no body** — usually easier to call.
+- `PUT .../pin` takes `ConversationStateRequest` → `{ "pinned": true }`.
+
+All three return **`200` — `ConversationResponse`**.
+
+---
+
+### `DELETE /api/v1/chat/conversations/{conversation_id}`
+
+Deletes a conversation and, by cascade, every message in it. 🔒 **Auth required.**
+**`200` — `DeletionResult`** → `{ "deleted": 1 }`
+
+> Irreversible. Confirm first. The **usage ledger survives** — deleting a thread does not
+> rewrite what the platform was billed for.
+
+---
+
+### `DELETE /api/v1/chat/conversations`
+
+Deletes **every** conversation the user owns. 🔒 **Auth required.**
+**`200` — `DeletionResult`** → `{ "deleted": 12 }`
+
+> Destructive and irreversible. Require typed confirmation.
+
+---
+
+### `GET /api/v1/chat/conversations/statistics`
+
+Aggregate chat usage. 🔒 **Auth required.**
+
+**`200` — `ConversationStats`** → `conversations`, `messages`, `total_tokens`, `by_role`
+(message count per role), `archived`, `pinned`.
+
+---
+
+### `GET /api/v1/chat/messages/{conversation_id}`
+
+A page of one conversation's transcript, **oldest first** — a transcript reads top to bottom,
+which is the opposite of the newest-first default elsewhere. 🔒 **Auth required.**
+
+**`200` — `MessageResponse[]`** with `meta.pagination`. **Errors** — `404 conversation_not_found`
+
+> **Rendering revisions.** A message carrying `superseded_by_id` is an **older generation**. To
+> show only the current thread, skip them. To offer "show other attempts", group by
+> `superseded_by_id` and let the user step back through them. A message with `edited: true`
+> carries its earlier bodies in `previous_versions`.
+
+---
+
+### `PATCH /api/v1/chat/messages/{message_id}`
+
+Rewrites one of the user's **own** messages and produces a new reply to it. 🔒 **Auth required.**
+
+**Request body — `EditMessageRequest`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `content` | string | ✅ | ≥ 1 char — the new body |
+| `model` | string \| null | — | Model override for the new reply |
+| `temperature` | number \| null | — | 0.0–2.0 |
+| `max_tokens` | integer \| null | — | 1–32768 |
+
+**`200` — `ChatResponse`** (same shape as `POST /chat`, with `created: false`)
+
+**Errors** — `400 bad_request` (**the message is an assistant reply — regenerate instead**) ·
+`404 not_found` (missing or owned by someone else) · AI errors as for `POST /chat`
+
+> **Nothing is deleted.** The original body is kept in the message's `previous_versions`, and
+> every assistant reply that followed is marked with `superseded_by_id` pointing at the new one
+> — those replies answered a question that was never asked in that form.
+> The prompt is rebuilt from the thread **up to and including** the edited message, so a
+> superseded reply never conditions its own replacement.
+
+---
+
+### `POST /api/v1/chat/messages/{conversation_id}/regenerate`
+
+Answers the most recent question again. 🔒 **Auth required.**
+
+**Request body — `RegenerateRequest`** (optional) — `model`, `temperature`, `max_tokens`.
+
+**`200` — `ChatResponse`**
+
+**Errors** — `404 conversation_not_found` · `409 conflict` (**no assistant reply to regenerate
+yet**) · AI errors
+
+> The previous reply is **kept**, marked with `superseded_by_id` pointing at the replacement —
+> which is usually why a user regenerates. **Raise `temperature`** (e.g. `1.2`) to get a
+> genuinely different answer: at zero the model will mostly repeat itself.
+
+---
+
+### `GET /api/v1/chat/search`
+
+Searches the signed-in user's messages. 🔒 **Auth required.**
+
+| Parameter | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `q` | query | string | ✅ | Free-text term (1–200) |
+| `conversation_id` | query | uuid | — | Restrict to one thread |
+| `role` | query | MessageRole | — | Restrict to one author |
+| `page` · `page_size` | query | | — | Standard pagination |
+
+**`200` — `MessageSearchHit[]`** with `meta.pagination`:
+
+| Field | Type | Description |
 | --- | --- | --- |
-| `start` | `conversation_id`, `title`, `model`, `created`, `user_message_id` | Once, before any token. The user's message is already persisted. |
-| `delta` | `content` | Repeatedly. Append verbatim — whitespace is significant. |
-| `done` | `conversation_id`, `message_id`, `model`, `usage`, `finish_reason`, `latency_ms` | Once, terminal, on success. |
-| `error` | `code`, `message` | Once, terminal, on failure after the stream opened. |
+| `message` | `MessageResponse` | The matching message |
+| `conversation_id` | string (uuid) | Thread it belongs to |
+| `conversation_title` | string | Title of that thread |
 
-**Notes** — Errors that occur *before* the first byte still surface as ordinary HTTP statuses
-(`401`, `429`, `503`). Once `200` has been sent, failures arrive as an `error` event.
-Aborting the request (`AbortController`) cancels generation server-side; the partial reply is not
-persisted. Full JavaScript in [§18](#18-streaming-integration-guide).
+> Matching is case-insensitive and partial, over message bodies **and conversation titles** —
+> someone searching `apartment` expects the thread they named "Apartment search" whether or not
+> the word appears in a message. Each hit carries its conversation, so a result list needs no
+> lookup per row. Newest first.
 
 ---
 
-#### List my conversations
+### `GET /api/v1/chat/usage`
 
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/chat/conversations` |
-| **Description** | The user's conversations, most recently active first. |
-| **Auth / Role** | Active / — |
-| **Status codes** | `200`, `401`, `422` |
-| **Response** | `ConversationResponse[]` + `meta.pagination` |
+What the signed-in user has consumed. 🔒 **Auth required.**
 
-**Query parameters**
+| Parameter | In | Type | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `days` | query | integer | 1–365 | Restrict to the last N days |
 
-| Parameter | Type | Default | Description |
-| --- | --- | --- | --- |
-| `q` | `string` (≤200) | — | Free-text title search |
-| `archived` | `boolean` | — | `true` = only archived, `false` = only unarchived, omitted = all |
-| `pinned` | `boolean` | — | Only pinned threads |
-| `page` | `integer` | `1` | 1-based page |
-| `page_size` | `integer` | `20` | 1–100 |
-| `sort_by` | `string` | activity | `created_at`, `updated_at`, `title`, `last_message_at` |
-| `sort_order` | `asc \| desc` | `asc` | Direction |
-
-**Example success response**
+**`200` — `UsageSummaryResponse`**
 
 ```json
 {
-  "success": true,
-  "message": "Conversations retrieved.",
-  "data": [
-    {
-      "id": "6f1c9a2e-1f4b-4a2c-9c3d-8b7a5e2f1d90",
-      "created_at": "2026-08-03T22:41:00.900Z",
-      "updated_at": "2026-08-03T22:41:02.113Z",
-      "user_id": "fecc2c80-888d-4cc7-81a7-0757f6b1d7b3",
-      "title": "Explain database indexes",
-      "model": "llama-3.3-70b-versatile",
-      "message_count": 2,
-      "usage": { "prompt_tokens": 42, "completion_tokens": 128, "total_tokens": 170, "estimated": false },
-      "last_message_at": "2026-08-03T22:41:02.113Z",
-      "is_pinned": false,
-      "is_archived": false,
-      "archived_at": null
-    }
-  ],
-  "meta": {
-    "request_id": "…",
-    "pagination": { "page": 1, "page_size": 20, "total_items": 1, "total_pages": 1, "has_next": false, "has_previous": false }
-  }
+  "prompt_tokens": 133,
+  "completion_tokens": 6,
+  "total_tokens": 139,
+  "requests": 1,
+  "estimated_cost": 0.000083,
+  "by_model": { "llama-3.3-70b-versatile": 139 }
 }
 ```
 
-**Notes** — The **default ordering puts pinned threads first**, then most recent activity; passing
-`sort_by` overrides that entirely. Archived threads are included unless you filter them out — for a
-typical sidebar, request `?archived=false`.
-
----
-
-#### Get a conversation
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/chat/conversations/{conversation_id}` |
-| **Description** | A conversation with a page of its transcript, oldest message first. |
-| **Auth / Role** | Active / — |
-| **Path parameters** | `conversation_id` — `UUID`, required |
-| **Query parameters** | `page`, `page_size`, `sort_by`, `sort_order` — paginate the **messages** |
-| **Status codes** | `200`, `401`, `404`, `422` |
-| **Response** | `ConversationDetailResponse` + `meta.pagination` (over messages) |
-
-**Notes** — A conversation owned by another account answers `404`. For an infinite-scroll
-transcript, request the last page first (`page = total_pages`) and walk backwards.
-
----
-
-#### Rename a conversation
-
-| | |
-| --- | --- |
-| **Method / Route** | `PATCH /api/v1/chat/conversations/{conversation_id}` |
-| **Description** | Gives a conversation a new title. |
-| **Auth / Role** | Active / — |
-| **Path parameters** | `conversation_id` — `UUID`, required |
-| **Request body** | `RenameConversationRequest` — `{ "title": "…" }`, 1–255 chars, required |
-| **Status codes** | `200`, `401`, `404`, `422` |
-| **Response** | `ConversationResponse` (message: `"Conversation renamed."`) |
-
----
-
-#### Pin or unpin a conversation
-
-| | |
-| --- | --- |
-| **Method / Route** | `PUT /api/v1/chat/conversations/{conversation_id}/pin` |
-| **Description** | Pins the thread above everything else in the listing, or unpins it. |
-| **Auth / Role** | Active / — |
-| **Path parameters** | `conversation_id` — `UUID`, required |
-| **Request body** | `ConversationStateRequest` — `{ "pinned": true }` (**required boolean**) |
-| **Status codes** | `200`, `401`, `404`, `422` |
-| **Response** | `ConversationResponse` (message: `"Conversation pinned."` / `"Conversation unpinned."`) |
-
-**Example request**
-
-```bash
-curl -X PUT http://127.0.0.1:8000/api/v1/chat/conversations/$ID/pin \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"pinned":true}'
-```
-
-**Notes** — The body field is `pinned`, not `is_pinned` (the *response* field is `is_pinned`).
-Archiving a thread unpins it.
-
----
-
-#### Archive a conversation
-
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/chat/conversations/{conversation_id}/archive` |
-| **Description** | Hides a finished conversation from the default listing without deleting it. |
-| **Auth / Role** | Active / — |
-| **Path parameters** | `conversation_id` — `UUID`, required |
-| **Request body** | None |
-| **Status codes** | `200`, `401`, `404`, `422` |
-| **Response** | `ConversationResponse` with `is_archived: true`, `archived_at` stamped, `is_pinned: false` |
-
-**Notes** — **Archiving also unpins.** Pass `archived=true` to `GET /chat/conversations` to list
-archived threads.
-
----
-
-#### Restore an archived conversation
-
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/chat/conversations/{conversation_id}/restore` |
-| **Description** | Returns an archived conversation to the default listing. |
-| **Auth / Role** | Active / — |
-| **Path parameters** | `conversation_id` — `UUID`, required |
-| **Status codes** | `200`, `401`, `404`, `422` |
-| **Response** | `ConversationResponse` with `is_archived: false`, `archived_at: null` |
-
-**Notes** — Restoring does **not** restore a previous pinned state; pin again explicitly if needed.
-
----
-
-#### Delete a conversation
-
-| | |
-| --- | --- |
-| **Method / Route** | `DELETE /api/v1/chat/conversations/{conversation_id}` |
-| **Description** | Deletes a conversation and, by cascade, every message in it. |
-| **Auth / Role** | Active / — |
-| **Path parameters** | `conversation_id` — `UUID`, required |
-| **Status codes** | `200`, `401`, `404`, `422` |
-| **Response** | `DeletionResult` — `{ "deleted": 1 }` |
-
-**Notes** — Irreversible, unlike archiving. Offer archive as the default action and delete behind a
-confirmation.
-
----
-
-#### Delete all my conversations
-
-| | |
-| --- | --- |
-| **Method / Route** | `DELETE /api/v1/chat/conversations` |
-| **Description** | Deletes every conversation the user owns, and every message in them. |
-| **Auth / Role** | Active / — |
-| **Status codes** | `200`, `401` |
-| **Response** | `DeletionResult` — message `"Deleted N conversation(s)."` |
-
-**Notes** — Cannot be undone. Require a typed confirmation in the UI.
-
----
-
-#### My chat usage
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/chat/conversations/statistics` |
-| **Description** | Conversation, message and token counts for the signed-in user. |
-| **Auth / Role** | Active / — |
-| **Status codes** | `200`, `401` |
-| **Response** | `ConversationStats` |
-
-```json
-{
-  "success": true,
-  "message": "Chat statistics retrieved.",
-  "data": {
-    "conversations": 12,
-    "messages": 148,
-    "total_tokens": 51230,
-    "by_role": { "user": 74, "assistant": 74 },
-    "archived": 3,
-    "pinned": 2
-  },
-  "meta": { "request_id": "…" }
-}
-```
-
-**Notes** — The route is matched before `/{conversation_id}`, so `statistics` is never treated as an
-id.
-
----
-
-### 17.6 Web Search
-
-All `/search` routes are **Active** and carry the tighter per-account allowance.
-
-#### Ask a question, searched only if needed
-
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/search` |
-| **Description** | The assistant decides for itself whether the question needs the live web, searches when it does, and answers from ranked sources. |
-| **Auth / Role** | Active / — |
-| **Request body** | `SearchRequest` |
-| **Status codes** | `200`, `401`, `404`, `409`, `422`, `429`, `502`, `503`, `504` |
-| **Response** | `SearchResponse` |
-
-**Request body**
-
-| Field | Type | Required | Validation |
-| --- | --- | --- | --- |
-| `message` | `string` | Yes | 1–500 chars |
-| `conversation_id` | `UUID \| null` | No | Continue an existing thread |
-| `force_search` | `boolean` | No (`false`) | Search without asking the classifier |
-| `search_enabled` | `boolean` | No (`true`) | `false` answers without ever searching |
-| `places_enabled` | `boolean` | No (`true`) | `false` answers without ever looking for nearby places |
-| `latitude` | `number \| null` | No | `-90…90`; where the user is, for nearby answers |
-| `longitude` | `number \| null` | No | `-180…180` |
-| `category` | `SearchType \| null` | No | Force a topical category instead of classifying |
-| `max_results` | `integer \| null` | No | `1…20` sources to retrieve |
-| `model` | `string \| null` | No | ≤ 100 chars |
-
-**Example request**
-
-```bash
-curl -X POST http://127.0.0.1:8000/api/v1/search \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"message":"What is the current Bitcoin price?"}'
-```
-
-**Example success response** (abridged)
-
-```json
-{
-  "success": true,
-  "message": "Answered using web search.",
-  "data": {
-    "conversation_id": "6f1c9a2e-1f4b-4a2c-9c3d-8b7a5e2f1d90",
-    "title": "Current Bitcoin price",
-    "answer": "Bitcoin is trading at about … \n\nSources:\n1. https://…",
-    "message": { "id": "…", "role": "assistant", "content": "…", "token_count": 210, "conversation_id": "…", "created_at": "…", "updated_at": "…" },
-    "user_message": { "id": "…", "role": "user", "content": "What is the current Bitcoin price?", "token_count": 8, "conversation_id": "…", "created_at": "…", "updated_at": "…" },
-    "decision": { "needs_search": true, "category": "finance", "query": "current Bitcoin price", "reason": "Asks for a live market figure.", "confidence": 0.95, "decided_by": "rule" },
-    "results": [
-      { "title": "Bitcoin price today", "url": "https://…", "domain": "coindesk.com", "snippet": "…", "published_at": "2026-08-03T20:00:00Z", "relevance": 0.94, "freshness": 0.99, "authority": 0.87, "rank_score": 0.93, "provider": "tavily" }
-    ],
-    "provider": "tavily",
-    "cached": false,
-    "search_duration_ms": 812.4,
-    "model": "llama-3.3-70b-versatile",
-    "usage": { "prompt_tokens": 980, "completion_tokens": 210, "total_tokens": 1190, "estimated": false },
-    "latency_ms": 2611.7,
-    "created": true,
-    "place_intent": null,
-    "places": [],
-    "center": null,
-    "location_required": false
-  },
-  "meta": { "request_id": "…" }
-}
-```
-
-**The response `message` field** is `"Answered using web search."` when the web was consulted and
-`"Answered directly."` when it was not — a cheap way to render a "searched the web" badge without
-inspecting `decision`.
-
-**Understanding the payload**
-
-| Field | Use it for |
-| --- | --- |
-| `answer` | The text to render. Already ends with a `Sources:` list when the web was used. |
-| `decision.needs_search` | Whether a search ran |
-| `decision.decided_by` | `rule` (cheap heuristic), `model` (classifier), `override` (`force_search`) |
-| `decision.category` | Topical `SearchType`, e.g. `finance`, `news` |
-| `results` | Ranked sources — render as citation chips |
-| `cached` | Whether the sources came from cache (no upstream call) |
-| `place_intent` | Non-null when the message asked for somewhere to go |
-| `places` | Nearby `BusinessResult[]` the answer drew on |
-| `center` | The point the nearby search was centred on |
-| `location_required` | **`true` means the question needs a location and none is known** — ask the browser for coordinates and retry with `latitude`/`longitude` |
-
-**Notes** — Raw provider output is never returned as the answer; the model always rewrites it.
-Results are de-duplicated and ranked by relevance, freshness and domain authority. An identical
-in-flight question from the same user is rejected with `409 duplicate_request` — but identical
-questions from *different* users are served from a shared cache, not rejected.
-
----
-
-#### Ask a question and stream the answer
-
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/search/stream` |
-| **Description** | Same pipeline as `POST /search`, streamed. |
-| **Auth / Role** | Active / — |
-| **Request body** | `SearchRequest` (identical to `POST /search`) |
-| **Status codes** | `200` (`text/event-stream`), `401`, `404`, `422`, `429`, `502`, `503`, `504` |
-| **Response** | SSE stream |
-
-**Events, in the order they can appear**
-
-| `event` | Fields | Meaning |
+| Field | Type | Description |
 | --- | --- | --- |
-| `location_required` | `category`, `message` | **Terminal.** The question needs a nearby place and no location is known. Show `message`, ask for coordinates, retry. |
-| `places` | `category`, `center`, `results`, `provider`, `cached`, `duration_ms` | Nearby places the answer will use |
-| `decision` | `decision` (`SearchDecision`) | Whether the web will be consulted, and why |
-| `sources` | `results`, `provider`, `cached`, `duration_ms` | The ranked sources, before any token |
-| `start` | `conversation_id`, `title`, `model`, `created`, `user_message_id` | Generation begins |
-| `delta` | `content` | Text fragment |
-| `done` | `conversation_id`, `message_id`, `model`, `usage`, `finish_reason`, `latency_ms` | Terminal, success |
-| `error` | `code`, `message` | Terminal, failure |
+| `prompt_tokens` · `completion_tokens` · `total_tokens` | integer | Token totals |
+| `requests` | integer | Completions run |
+| `estimated_cost` | number | **Estimated** cost in USD |
+| `by_model` | object | Total tokens per model, heaviest first |
 
-**Notes** — This ordering is what makes a good UX: render "Searching the web…" on `decision`,
-citation chips on `sources`, place cards on `places`, then stream the answer. `sources` is only
-emitted when `decision.needs_search` is `true`. The stream ends with `data: [DONE]`.
+> **`estimated_cost` is an estimate and must be labelled as one in your UI.** It is computed
+> from configured per-million-token rates, which change without notice; the provider's own
+> invoice is the only authority. Values are small — format with enough decimal places
+> (6+) or you will render `$0.00` for real usage.
 
 ---
 
-#### List my searches
+## Module · Web Search
 
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/search/history` |
-| **Description** | Searches the user has run, newest first. |
-| **Auth / Role** | Active / — |
-| **Status codes** | `200`, `401`, `422` |
-| **Response** | `SearchHistoryResponse[]` + `meta.pagination` |
+`/api/v1/search` — 6 endpoints. **AI rate limit applies.**
 
-**Query parameters**
+The assistant **decides for itself** whether a question needs the live web. A user never picks
+between "chat" and "search" — send everything to `/chat` or `/search` and the backend routes it.
 
-| Parameter | Type | Default | Description |
+| Method | Path | Auth | Summary |
 | --- | --- | --- | --- |
-| `q` | `string` (≤200) | — | Matches the query text |
-| `provider` | `string` (≤50) | — | Keep only this upstream's entries |
-| `cached` | `boolean` | — | Only cached / only uncached entries |
-| `since` | ISO-8601 datetime | — | Entries at or after this instant (UTC) |
-| `until` | ISO-8601 datetime | — | Entries at or before this instant (UTC) |
-| `page` | `integer` | `1` | 1-based page |
-| `page_size` | `integer` | `20` | 1–100 |
-| `sort_by` | `string` | `created_at` | `created_at`, `query`, `search_type`, `duration_ms`, `result_count` |
-| `sort_order` | `asc \| desc` | `asc` | Direction |
-
-**Example request**
-
-```
-GET /api/v1/search/history?q=bitcoin&cached=false&since=2026-07-01T00:00:00Z&page=1&page_size=20&sort_by=created_at&sort_order=desc
-```
-
-**Notes** — **Only searches that actually reached a provider are recorded.** Messages answered
-without the web are not, and *map* searches appear under `/location/history` instead — the two
-histories are disjoint, so clearing one never empties the other.
+| `POST` | `/search` | ✅ | Ask a question, searched only if needed |
+| `POST` | `/search/stream` | ✅ | Ask a question and stream the answer |
+| `GET` | `/search/history` | ✅ | List my searches |
+| `GET` | `/search/history/statistics` | ✅ | My search statistics |
+| `DELETE` | `/search/history/{entry_id}` | ✅ | Delete one search |
+| `DELETE` | `/search/history` | ✅ | Clear my search history |
 
 ---
 
-#### Delete one search
+### `POST /api/v1/search`
 
-| | |
-| --- | --- |
-| **Method / Route** | `DELETE /api/v1/search/history/{entry_id}` |
-| **Description** | Removes a single entry from the user's search history. |
-| **Auth / Role** | Active / — |
-| **Path parameters** | `entry_id` — `UUID`, required |
-| **Status codes** | `200`, `401`, `404`, `422` |
-| **Response** | `null` (message `"History entry deleted."`) |
+Answers a question, consulting the web and/or nearby places only when the message needs it.
+🔒 **Auth required.**
 
-**Notes** — An entry owned by someone else, or a *map* search, answers `404`.
+**Request body — `SearchRequest`**
 
----
-
-#### Clear my search history
-
-| | |
-| --- | --- |
-| **Method / Route** | `DELETE /api/v1/search/history` |
-| **Description** | Deletes every recorded web search for the user. |
-| **Auth / Role** | Active / — |
-| **Status codes** | `200`, `401` |
-| **Response** | `SearchDeletionResult` — `{ "deleted": 42 }`, message `"Deleted 42 history entr(ies)."` |
-
-**Notes** — The conversations those searches informed are untouched.
-
----
-
-#### My search statistics
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/search/history/statistics` |
-| **Description** | How many searches were run, how many were cached, and the top queries. |
-| **Auth / Role** | Active / — |
-| **Status codes** | `200`, `401` |
-| **Response** | `SearchHistoryStats` |
-
-```json
-{
-  "success": true,
-  "message": "Search statistics retrieved.",
-  "data": { "total": 0, "cached": 0, "by_type": {}, "top_queries": [] },
-  "meta": { "request_id": "…" }
-}
-```
-
----
-
-### 17.7 Maps & Places
-
-All `/location` routes are **Active** and carry the tighter per-account allowance. The upstreams are
-OpenStreetMap services: **Nominatim** for geocoding and place search, **Overpass** for nearby
-businesses. Answers are cached twice (Redis short-term, a database table long-term) because
-Nominatim enforces a one-request-per-second policy that this client respects.
-
-#### Resolve an address into coordinates (geocoding)
-
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/location/geocode` |
-| **Description** | Forward geocoding through Nominatim. |
-| **Auth / Role** | Active / — |
-| **Request body** | `GeocodeRequest` |
-| **Status codes** | `200`, `401`, `404`, `422`, `429`, `502`, `503`, `504` |
-| **Response** | `LocationResponse[]` (message `"Address resolved."`) |
-
-| Field | Type | Required | Validation |
-| --- | --- | --- | --- |
-| `address` | `string` | Yes | 2–500 chars |
-| `country_code` | `string \| null` | No | ISO 3166-1 alpha-2, pattern `^[A-Za-z]{2}$` |
-| `limit` | `integer` | No (`1`) | `1…10` |
-
-**Example request**
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `message` | string | ✅ | 1–500 | The user's message |
+| `conversation_id` | string (uuid) \| null | — | | Continue a thread |
+| `force_search` | boolean | — | default `false` | Search without asking the classifier |
+| `search_enabled` | boolean | — | default `true` | Set `false` to answer without ever searching |
+| `places_enabled` | boolean | — | default `true` | Set `false` to never look for nearby places |
+| `latitude` · `longitude` | number \| null | — | ±90 / ±180 | Where the user is, for nearby questions |
+| `category` | `SearchType` \| null | — | | Force a topical category |
+| `max_results` | integer \| null | — | | Sources to retrieve |
+| `model` | string \| null | — | | Model override |
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/v1/location/geocode \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"address":"Empress Market, Karachi","limit":1}'
+curl -X POST http://localhost:8000/api/v1/search \
+  -H "Authorization: Bearer $ACCESS" -H 'Content-Type: application/json' \
+  -d '{"message": "Latest AI news this week"}'
 ```
 
-**Example success response**
+**`200` — `SearchResponse`**
 
-```json
-{
-  "success": true,
-  "message": "Address resolved.",
-  "data": [
-    {
-      "display_name": "Empress Market, Saddar, Karachi, Sindh, Pakistan",
-      "latitude": 24.8607,
-      "longitude": 67.0299,
-      "address": "Empress Market",
-      "city": "Karachi",
-      "state": "Sindh",
-      "country": "Pakistan",
-      "country_code": "pk",
-      "postal_code": "74400",
-      "place_type": "marketplace",
-      "osm_url": "https://www.openstreetmap.org/way/123456",
-      "provider": "nominatim",
-      "cached": false
-    }
-  ],
-  "meta": { "request_id": "…" }
-}
-```
-
-**Notes** — Best match first; raise `limit` to offer alternatives in a picker. `404 location_not_found`
-means the address could not be resolved. `cached: true` means no upstream call was made.
-
----
-
-#### Resolve coordinates into an address (reverse geocoding)
-
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/location/reverse-geocode` |
-| **Description** | Turns a latitude/longitude into a street address, city and country. |
-| **Auth / Role** | Active / — |
-| **Request body** | `ReverseGeocodeRequest` — `latitude` (`-90…90`, required), `longitude` (`-180…180`, required) |
-| **Status codes** | `200`, `401`, `404`, `422`, `429`, `502`, `503`, `504` |
-| **Response** | `LocationResponse` (single object, message `"Coordinates resolved."`) |
-
-```bash
-curl -X POST http://127.0.0.1:8000/api/v1/location/reverse-geocode \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"latitude":24.8607,"longitude":67.0011}'
-```
-
-**Notes** — Coordinates are rounded before becoming a cache key, so callers a few metres apart share
-one answer. Use this to turn `navigator.geolocation` output into a human-readable label.
-
----
-
-#### Search for a place by name
-
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/location/search` |
-| **Description** | Free-text place search — `Karachi airport`, `Empress Market`, `Heathrow`. |
-| **Auth / Role** | Active / — |
-| **Request body** | `PlaceSearchRequest` |
-| **Status codes** | `200`, `401`, `422`, `429`, `502`, `503`, `504` |
-| **Response** | `LocationResponse[]` (message `"Found N place(s)."`) |
-
-| Field | Type | Required | Validation |
-| --- | --- | --- | --- |
-| `query` | `string` | Yes | 2–500 chars |
-| `latitude` | `number \| null` | No | `-90…90`; biases results near this point |
-| `longitude` | `number \| null` | No | `-180…180` |
-| `country_code` | `string \| null` | No | `^[A-Za-z]{2}$` |
-| `limit` | `integer` | No (`5`) | `1…20` |
-
-**Notes** — This searches the **map**, not the businesses around you. For "plumbers near me" use
-`POST /location/nearby`. Passing coordinates disambiguates names that repeat across countries.
-
----
-
-#### Find businesses near a point (nearby / business search)
-
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/location/nearby` |
-| **Description** | Searches OpenStreetMap through Overpass for places of a category around a point. |
-| **Auth / Role** | Active / — |
-| **Request body** | `NearbySearchRequest` |
-| **Status codes** | `200`, `400`, `401`, `404`, `422`, `429`, `502`, `503`, `504` |
-| **Response** | `NearbyResponse` |
-
-| Field | Type | Required | Validation |
-| --- | --- | --- | --- |
-| `category` | `PlaceCategory \| null` | No | One of the 34 categories in [§24](#24-enumerations) |
-| `keyword` | `string \| null` | No | ≤ 200 chars; matched against names **and** used to infer a category |
-| `latitude` | `number \| null` | No | `-90…90` |
-| `longitude` | `number \| null` | No | `-180…180` |
-| `address` | `string \| null` | No | ≤ 500 chars; geocoded first |
-| `radius_meters` | `integer` | No (`3000`) | `50…50000` |
-| `limit` | `integer` | No (`20`) | `1…100` |
-| `open_now` | `boolean` | No (`false`) | Keep only places whose opening hours say they are open |
-| `sort_by` | `PlaceSortOrder` | No (`relevance`) | `relevance`, `distance`, `rating`, `name` |
-| `save_location` | `boolean` | No (`true`) | Remember these coordinates as the user's location |
-
-**Where the search is centred**, in priority order:
-
-1. `latitude` + `longitude` if supplied;
-2. otherwise `address`, geocoded first;
-3. otherwise the location last recorded for the signed-in user.
-
-With none of the three available the request fails with `400 location_required` rather than guessing.
-
-**Example request**
-
-```bash
-curl -X POST http://127.0.0.1:8000/api/v1/location/nearby \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"category":"plumber","latitude":24.8607,"longitude":67.0011,"radius_meters":3000}'
-```
-
-**Example success response** (abridged)
-
-```json
-{
-  "success": true,
-  "message": "Found 12 plumber(s) nearby.",
-  "data": {
-    "category": "plumber",
-    "center": { "latitude": 24.8607, "longitude": 67.0011 },
-    "radius_meters": 3000,
-    "location": { "display_name": "Saddar, Karachi…", "latitude": 24.8607, "longitude": 67.0011, "provider": "nominatim", "cached": true },
-    "results": [
-      {
-        "name": "Ali Plumbing",
-        "category": "plumber",
-        "osm_type": "node",
-        "osm_id": 5121933044,
-        "latitude": 24.862,
-        "longitude": 67.002,
-        "address": "Preedy Street",
-        "city": "Karachi",
-        "distance_meters": 184.2,
-        "osm_url": "https://www.openstreetmap.org/node/5121933044",
-        "phone": "+92 300 1234567",
-        "website": null,
-        "opening_hours": { "raw": "Mo-Sa 09:00-21:00", "open_now": true },
-        "rating": null,
-        "completeness": 0.75,
-        "popularity": 0.4,
-        "rank_score": 0.81,
-        "tags": { "shop": "hardware" }
-      }
-    ],
-    "total": 12,
-    "provider": "overpass",
-    "cached": false,
-    "duration_ms": 1420.8
-  },
-  "meta": { "request_id": "…" }
-}
-```
-
-**Example error response** (`400`)
-
-```json
-{ "success": false, "message": "Share your location, or include an address, to search nearby.", "data": null,
-  "meta": { "request_id": "…", "error": { "code": "location_required", "message": "Share your location, or include an address, to search nearby." } } }
-```
-
-**Notes** — The default `relevance` ordering blends proximity, how completely each entry is
-described (`completeness`) and how established the place appears (`popularity`) into `rank_score`.
-`rating` is usually `null` — OpenStreetMap rarely carries ratings; do not build a star-rating UI that
-assumes it. `open_now` filtering depends on the `opening_hours` tag being present. With
-`save_location: true` (the default) the coordinates become the user's stored location, which later
-requests and the assistant can reuse.
-
----
-
-#### Get my stored location
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/location/me` |
-| **Description** | Coordinates the backend holds for the user, plus city/country from their profile. |
-| **Auth / Role** | Active / — |
-| **Status codes** | `200`, `401` |
-| **Response** | `UserLocation` |
-
-```json
-{
-  "success": true,
-  "message": "Location retrieved.",
-  "data": { "latitude": null, "longitude": null, "updated_at": null, "city": null, "country": null },
-  "meta": { "request_id": "…" }
-}
-```
-
-**Notes** — This is what the assistant consults before asking where you are. All fields are `null`
-until a nearby search with `save_location: true` runs.
-
----
-
-#### Forget my stored location
-
-| | |
-| --- | --- |
-| **Method / Route** | `DELETE /api/v1/location/me` |
-| **Description** | Clears the coordinates held for the user. |
-| **Auth / Role** | Active / — |
-| **Status codes** | `200`, `401` |
-| **Response** | `UserLocation` (all coordinate fields `null`, message `"Location cleared."`) |
-
-**Notes** — The profile's city and country are untouched. Wire this to a privacy setting.
-
----
-
-#### List my location searches
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/location/history` |
-| **Description** | Nearby searches the user has run — what, where, within what radius, how long it took and how many places came back. |
-| **Auth / Role** | Active / — |
-| **Status codes** | `200`, `401`, `422` |
-| **Response** | `LocationHistoryResponse[]` + `meta.pagination` |
-
-**Query parameters** — identical to `GET /search/history`: `q`, `provider`, `cached`, `since`,
-`until`, `page`, `page_size`, `sort_by`, `sort_order`.
-
-**Notes** — Separate from the web-search history at `/search/history`.
-
----
-
-#### Delete one location search
-
-| | |
-| --- | --- |
-| **Method / Route** | `DELETE /api/v1/location/history/{entry_id}` |
-| **Description** | Removes a single entry from the user's location history. |
-| **Auth / Role** | Active / — |
-| **Path parameters** | `entry_id` — `UUID`, required |
-| **Status codes** | `200`, `401`, `404`, `422` |
-| **Response** | `null` (message `"History entry deleted."`) |
-
-**Notes** — An entry owned by someone else — or a *web* search — answers `404`.
-
----
-
-#### Clear my location history
-
-| | |
-| --- | --- |
-| **Method / Route** | `DELETE /api/v1/location/history` |
-| **Description** | Deletes every recorded nearby search for the user. |
-| **Auth / Role** | Active / — |
-| **Status codes** | `200`, `401` |
-| **Response** | `LocationDeletionResult` — `{ "deleted": 7 }`, message `"Deleted 7 history entr(ies)."` |
-
----
-
-#### My location statistics
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/location/history/statistics` |
-| **Description** | How many nearby searches were run, how many were cached, and the most frequent ones. |
-| **Auth / Role** | Active / — |
-| **Status codes** | `200`, `401` |
-| **Response** | `LocationHistoryStats` — `{ total, cached, by_category, top_queries }` |
-
----
-
-### 17.8 Favourites
-
-A favourite is a **pointer, not a copy**. It records which entity was saved — `type` plus the
-provider's `external_id` — along with whatever payload you pass as `metadata`, so a list can be
-rendered later without calling that provider again.
-
-Categories: `business`, `place`, `property`, `hotel`, `restaurant`, `conversation`, `search`, `other`.
-
-#### Save a favourite
-
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/favorites` |
-| **Description** | Bookmarks an entity for the signed-in user. |
-| **Auth / Role** | Active / — |
-| **Request body** | `AddFavoriteRequest` |
-| **Status codes** | `201`, `401`, `422` |
-| **Response** | `FavoriteResponse` (message `"Favourite saved."`) |
-
-| Field | Type | Required | Validation |
-| --- | --- | --- | --- |
-| `title` | `string` | Yes | 1–255 chars, must not be blank |
-| `type` | `FavoriteType` | No (`"other"`) | One of the eight categories |
-| `external_id` | `string` | Yes | 1–255 chars — the provider's identifier |
-| `metadata` | `object` | No (`{}`) | Free-form JSON kept alongside the bookmark |
-
-> **Field-name warning.** The field is `type`, **not** `favorite_type`, and `metadata`, **not**
-> `item_metadata`. Unknown fields are silently ignored, so sending `favorite_type` stores the
-> default `"other"` with no error.
-
-**Example request**
-
-```bash
-curl -X POST http://127.0.0.1:8000/api/v1/favorites \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{
-        "title": "Ali Plumbing",
-        "type": "business",
-        "external_id": "node/5121933044",
-        "metadata": { "latitude": 24.862, "longitude": 67.002, "phone": "+92 300 1234567" }
-      }'
-```
-
-**Example success response** (`201`, live capture)
-
-```json
-{
-  "success": true,
-  "message": "Favourite saved.",
-  "data": {
-    "id": "61557342-8e05-4e3b-8baf-b2119f538ae3",
-    "created_at": "2026-08-03T22:35:19.206952Z",
-    "updated_at": "2026-08-03T22:35:19.206967Z",
-    "user_id": "fecc2c80-888d-4cc7-81a7-0757f6b1d7b3",
-    "title": "Ali Plumbing",
-    "type": "business",
-    "external_id": "node/5121933044",
-    "metadata": { "phone": "+92 300 1234567", "latitude": 24.862, "longitude": 67.002 }
-  },
-  "meta": { "request_id": "…" }
-}
-```
-
-**Example error response** (`422`, live capture)
-
-```json
-{
-  "success": false,
-  "message": "Request validation failed.",
-  "data": null,
-  "meta": {
-    "request_id": "426103d7-0d65-4f46-8fbf-33e737bf1d51",
-    "error": {
-      "code": "validation_error",
-      "message": "Request validation failed.",
-      "details": [
-        { "field": "body.title", "message": "Value error, value must not be blank", "type": "value_error" },
-        { "field": "body.external_id", "message": "Field required", "type": "missing" }
-      ]
-    }
-  }
-}
-```
-
-**Notes** — **Saving the same entity twice is not an error**: the second call refreshes the title and
-metadata and returns the same row. This makes the star button idempotent. `title` and `metadata` are
-sanitised on the way in (markup stripped, Unicode normalised).
-
----
-
-#### List my favourites
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/favorites` |
-| **Description** | The user's bookmarks, newest first. |
-| **Auth / Role** | Active / — |
-| **Status codes** | `200`, `401`, `422` |
-| **Response** | `FavoriteResponse[]` + `meta.pagination` |
-
-**Query parameters**
-
-| Parameter | Type | Default | Description |
-| --- | --- | --- | --- |
-| `type` | `FavoriteType` | — | Restrict to one category |
-| `q` | `string` (≤200) | — | Matches `title` and `external_id` |
-| `page` | `integer` | `1` | 1-based page |
-| `page_size` | `integer` | `20` | 1–100 |
-| `sort_by` | `string` | `created_at` | `created_at`, `updated_at`, `title`, `type` |
-| `sort_order` | `asc \| desc` | `asc` | Direction |
-
-**Example request** — this is the "search favourites" capability:
-
-```
-GET /api/v1/favorites?q=plumbing&type=business&page=1&page_size=20
-```
-
-**Notes** — `q` and `type` compose. Passing `q` searches title **and** provider id, so a user can
-find a bookmark by either.
-
----
-
-#### Get one favourite
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/favorites/{favorite_id}` |
-| **Description** | A single bookmark owned by the signed-in user. |
-| **Auth / Role** | Active / — |
-| **Path parameters** | `favorite_id` — `UUID`, required |
-| **Status codes** | `200`, `401`, `404`, `422` |
-| **Response** | `FavoriteResponse` (message `"Favourite retrieved."`) |
-
-**Example error response** (`404`, live capture)
-
-```json
-{ "success": false, "message": "The requested favourite was not found.", "data": null,
-  "meta": { "request_id": "baba6f38-9e44-404a-a0df-4a87e332f283", "error": { "code": "not_found", "message": "The requested favourite was not found." } } }
-```
-
-**Notes** — A bookmark belonging to someone else answers `404`, not `403`, so identifiers cannot be
-probed.
-
----
-
-#### Edit a favourite
-
-| | |
-| --- | --- |
-| **Method / Route** | `PATCH /api/v1/favorites/{favorite_id}` |
-| **Description** | Updates a bookmark's display title or stored payload. |
-| **Auth / Role** | Active / — |
-| **Path parameters** | `favorite_id` — `UUID`, required |
-| **Request body** | `UpdateFavoriteRequest` |
-| **Status codes** | `200`, `401`, `404`, `422` |
-| **Response** | `FavoriteResponse` (message `"Favourite updated."`) |
-
-| Field | Type | Validation |
+| Field | Type | Description |
 | --- | --- | --- |
-| `title` | `string \| null` | 1–255 chars |
-| `metadata` | `object \| null` | Free-form JSON; replaces the stored payload |
+| `conversation_id` · `title` | string | Thread the exchange belongs to |
+| `answer` | string | The answer, with a `Sources:` list when searched |
+| `message` · `user_message` | `MessageResponse` | The stored messages |
+| `decision` | `SearchDecision` | **Why** the web was or was not consulted |
+| `results` | `SearchResult[]` | Ranked sources the answer drew on |
+| `provider` | string \| null | Search provider that supplied them |
+| `cached` | boolean | Whether the sources came from the cache |
+| `search_duration_ms` | number | Time spent searching |
+| `model` · `usage` · `latency_ms` · `created` | | As for chat |
+| `place_intent` | `PlaceIntent` \| null | Whether the message asked for somewhere to go |
+| `places` | `BusinessResult[]` | Nearby places the answer drew on |
+| `center` | `Coordinates` \| null | Point the nearby search was centred on |
+| `location_required` | boolean | **`true` when the message needs a location and none is known** |
 
-**Notes** — Omitted fields are left untouched. `type` and `external_id` are immutable — to
-re-categorise, delete and re-save.
+**`SearchDecision`** — `needs_search`, `category`, `query`, `reason`, `confidence` (0–1),
+`decided_by` (`rule` \| `model` \| `caller`).
 
----
+**`SearchResult`** — `title`, `url`, `domain`, `snippet`, `published_at`, `relevance`,
+`freshness`, `authority`, `rank_score` (all 0–1), `provider`.
 
-#### Remove a favourite
-
-| | |
-| --- | --- |
-| **Method / Route** | `DELETE /api/v1/favorites/{favorite_id}` |
-| **Description** | Deletes one bookmark. |
-| **Auth / Role** | Active / — |
-| **Path parameters** | `favorite_id` — `UUID`, required |
-| **Status codes** | `200`, `401`, `404`, `422` |
-| **Response** | `null` (message `"Favourite removed."`) |
-
----
-
-#### Remove favourites in bulk
-
-| | |
-| --- | --- |
-| **Method / Route** | `DELETE /api/v1/favorites` |
-| **Description** | Un-stars one entity by provider identifier, or clears every bookmark. |
-| **Auth / Role** | Active / — |
-| **Status codes** | `200`, `401`, `404`, `422` |
-| **Response** | `FavoriteDeletionResult` — `{ "deleted": N }`, message `"Removed N favourite(s)."` |
-
-**Query parameters**
-
-| Parameter | Type | Description |
-| --- | --- | --- |
-| `type` | `FavoriteType` | Category of the entity to un-star |
-| `external_id` | `string` (≤255) | Provider identifier to un-star |
-
-**Example request** — un-star a place the user is looking at, without knowing the bookmark's own id:
-
-```
-DELETE /api/v1/favorites?type=business&external_id=node%2F5121933044
-```
-
-Pass **neither** parameter to clear every bookmark the user holds:
-
-```
-DELETE /api/v1/favorites
-```
-
-**Notes** — This is the endpoint a filled-star toggle should call. `404` means that entity was not
-bookmarked.
+> **Handle `location_required`.** When it is `true` the message needed a nearby place but no
+> coordinates were known. Prompt for permission, then **retry the same message with `latitude`
+> and `longitude`**. Do not show the answer as final.
+> `decision.reason` is human-readable — surfacing it ("Searched because: asks for current
+> information") makes the assistant's behaviour legible.
 
 ---
 
-#### My favourite categories
+### `POST /api/v1/search/stream`
 
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/favorites/categories` |
-| **Description** | How many bookmarks the user holds in each category, largest first. |
-| **Auth / Role** | Active / — |
-| **Status codes** | `200`, `401` |
-| **Response** | `FavoriteStats` |
-
-**Example success response** (live capture)
-
-```json
-{
-  "success": true,
-  "message": "Favourite counts retrieved.",
-  "data": {
-    "total": 1,
-    "categories": [ { "type": "business", "label": "business", "count": 1 } ]
-  },
-  "meta": { "request_id": "…" }
-}
-```
-
-**Notes** — Categories with no bookmarks are omitted, so an empty account returns an empty list
-rather than a row of zeroes. Use it to build filter chips with counts.
+The same pipeline, streamed. Emits **`decision` and `sources` events before generation starts**,
+so you can show "Searching…" and render source cards while the answer is still being written.
+See [Streaming (SSE)](#streaming-sse).
 
 ---
 
-### 17.9 Dashboard
+### `GET /api/v1/search/history`
 
-#### My dashboard
+A page of recorded searches. 🔒 **Auth required.**
 
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/dashboard` |
-| **Description** | Everything the home screen needs, in one request. |
-| **Auth / Role** | Active / — |
-| **Parameters** | None |
-| **Status codes** | `200`, `401` |
-| **Response** | `DashboardSummary` |
-
-**Example success response** (live capture, new account)
-
-```json
-{
-  "success": true,
-  "message": "Dashboard retrieved.",
-  "data": {
-    "chats": { "total": 0, "archived": 0, "pinned": 0, "messages": 0, "messages_sent": 0 },
-    "searches": { "total": 0, "web": 0, "map": 0, "cached": 0, "cache_hit_rate": 0.0, "by_type": {} },
-    "favorites": { "total": 0, "by_type": {} },
-    "ai_usage": { "total_tokens": 0, "conversations": 0, "average_tokens_per_conversation": 0.0 },
-    "recent_activity": [],
-    "since": "2026-07-27T22:34:36.578966Z",
-    "generated_at": "2026-08-03T22:34:41.041264Z"
-  },
-  "meta": { "request_id": "e7d4f0c5-dc13-4567-a194-e4206ea13710" }
-}
-```
-
-**Payload map**
-
-| Section | Fields | Meaning |
-| --- | --- | --- |
-| `chats` | `total`, `archived`, `pinned`, `messages`, `messages_sent` | Conversation activity |
-| `searches` | `total`, `web`, `map`, `cached`, `cache_hit_rate`, `by_type` | Search activity; `by_type` is keyed by `SearchType` |
-| `favorites` | `total`, `by_type` | Bookmarks, keyed by `FavoriteType` |
-| `ai_usage` | `total_tokens`, `conversations`, `average_tokens_per_conversation` | Model spend |
-| `recent_activity` | `ActivityEntry[]` | Latest conversations and searches merged into one feed, newest first |
-| `since` | ISO datetime | Start of the "recent" window (7 days) |
-| `generated_at` | ISO datetime | When the summary was built |
-
-`ActivityEntry` — `{ kind: "conversation" | "search", title, reference, occurred_at, details }`.
-`reference` is the underlying record's id: route to `/chat/<reference>` for a conversation.
-
-**Notes** — This is the **only** dashboard endpoint; it deliberately replaces half a dozen
-round-trips. Every figure is a count or a small ordered read — nothing scans the user's whole
-history — and the payload is cached per user and invalidated when the user's data changes, so
-polling it is cheap.
-
----
-
-### 17.10 Administration
-
-**Every endpoint in this section requires an active account with `is_superuser = true`.** A normal
-account receives:
-
-```json
-{ "success": false, "message": "This action requires elevated privileges.", "data": null,
-  "meta": { "request_id": "867181a3-9347-4719-b3eb-9a874c04a135", "error": { "code": "forbidden", "message": "This action requires elevated privileges." } } }
-```
-
-Gate the admin navigation on `is_superuser` from `GET /users/me` or `GET /users/me/account` rather
-than probing these endpoints.
-
-#### List accounts
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/admin/users` |
-| **Description** | Every account, newest first, with pagination metadata. |
-| **Auth / Role** | Superuser / **superuser** |
-| **Status codes** | `200`, `401`, `403`, `422` |
-| **Response** | `UserResponse[]` + `meta.pagination` (message `"Accounts retrieved."`) |
-
-**Query parameters**
-
-| Parameter | Type | Default | Description |
+| Parameter | In | Type | Description |
 | --- | --- | --- | --- |
-| `q` | `string` (≤200) | — | Matches email address, username and name |
-| `is_active` | `boolean` | — | Filter on the active flag |
-| `is_verified` | `boolean` | — | Filter on the verified flag |
-| `is_superuser` | `boolean` | — | Filter on platform privileges |
-| `include_deleted` | `boolean` | `false` | Include closed accounts |
-| `page` | `integer` | `1` | 1-based page |
-| `page_size` | `integer` | `20` | 1–100 |
-| `sort_by` | `string` | `created_at` | `created_at`, `updated_at`, `email`, `username`, `last_login`, `deleted_at` |
-| `sort_order` | `asc \| desc` | `asc` | Direction |
+| `q` | query | string | Free-text term |
+| `search_type` | query | `SearchType` | Restrict to one category |
+| `page` · `page_size` · `sort_by` · `sort_order` | query | | Standard pagination |
 
-**Notes** — Closed accounts are hidden by default; an operator is rarely looking for them.
+**`200` — `SearchHistoryResponse[]`** → `id`, `user_id`, `conversation_id`, `query`,
+`search_type`, `provider`, `result_count`, `duration_ms`, `cached`, `created_at`.
 
 ---
 
-#### Inspect an account
+### `GET /api/v1/search/history/statistics`
 
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/admin/users/{user_id}` |
-| **Description** | One account — including a closed one — with what it owns. |
-| **Auth / Role** | Superuser / **superuser** |
-| **Path parameters** | `user_id` — `UUID`, required |
-| **Status codes** | `200`, `401`, `403`, `404`, `422` |
-| **Response** | `AdminUserDetail` (message `"Account retrieved."`) |
+Aggregate search activity. 🔒 **Auth required.**
 
-```json
-{
-  "success": true,
-  "message": "Account retrieved.",
-  "data": {
-    "id": "fecc2c80-888d-4cc7-81a7-0757f6b1d7b3",
-    "email": "ali@example.com",
-    "username": "ali",
-    "display_name": "Ali Raza",
-    "is_active": true,
-    "is_verified": false,
-    "is_superuser": false,
-    "is_deleted": false,
-    "last_login": "2026-08-03T22:34:30.016163Z",
-    "created_at": "2026-08-01T09:11:02.550Z",
-    "deleted_at": null,
-    "conversations": 12,
-    "messages": 148,
-    "searches": 31,
-    "favorites": 4,
-    "total_tokens": 51230
-  },
-  "meta": { "request_id": "…" }
-}
-```
+### `DELETE /api/v1/search/history/{entry_id}`
+
+Removes one entry. 🔒 **Auth required.** **Errors** — `404 not_found`
+
+### `DELETE /api/v1/search/history`
+
+Clears the whole history. 🔒 **Auth required.**
 
 ---
 
-#### Account statistics
+## Module · Maps & Places
 
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/admin/users/statistics` |
-| **Description** | How many accounts exist, split by active, verified, closed and privileged. |
-| **Auth / Role** | Superuser / **superuser** |
-| **Status codes** | `200`, `401`, `403` |
-| **Response** | `UserStatistics` — `{ total, active, inactive, verified, deleted, superusers }` |
+`/api/v1/location` — 10 endpoints, over OpenStreetMap. **AI rate limit applies.**
 
----
-
-#### Disable an account
-
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/admin/users/{user_id}/disable` |
-| **Description** | Suspends an account: it can no longer sign in or use a token. |
-| **Auth / Role** | Superuser / **superuser** |
-| **Path parameters** | `user_id` — `UUID`, required |
-| **Request body** | None |
-| **Status codes** | `200`, `401`, `403`, `404`, `422` |
-| **Response** | `AdminActionResult` — `{ user, action }` (message `"Account disabled."`) |
-
-**Notes** — Nothing the account owns is touched. **An administrator cannot disable their own
-account** — that request is refused, because it is the quickest way to lock an operator out of the
-platform they administer.
-
----
-
-#### Enable an account
-
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/admin/users/{user_id}/enable` |
-| **Description** | Re-enables a suspended account, and reopens a closed one. |
-| **Auth / Role** | Superuser / **superuser** |
-| **Path parameters** | `user_id` — `UUID`, required |
-| **Status codes** | `200`, `401`, `403`, `404`, `422` |
-| **Response** | `AdminActionResult` (message `"Account enabled."`) |
-
-**Notes** — Everything the account owns is still there: closing never removed it.
-
----
-
-#### Close an account
-
-| | |
-| --- | --- |
-| **Method / Route** | `DELETE /api/v1/admin/users/{user_id}` |
-| **Description** | Closes an account: `is_active` becomes `false` and `deleted_at` is stamped. |
-| **Auth / Role** | Superuser / **superuser** |
-| **Path parameters** | `user_id` — `UUID`, required |
-| **Status codes** | `200`, `401`, `403`, `404`, `422` |
-| **Response** | `AdminActionResult` (message `"Account closed."`) |
-
-**Notes** — **Nothing is removed.** Conversations, searches and bookmarks are the user's data, and a
-mistaken click must be undoable with `POST /admin/users/{user_id}/enable`. Refused for the acting
-administrator's own account, and for the **last remaining administrator**.
-
----
-
-#### Platform statistics
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/admin/statistics` |
-| **Description** | The size of the platform, alongside the request and cache counters of the worker that answered. |
-| **Auth / Role** | Superuser / **superuser** |
-| **Status codes** | `200`, `401`, `403` |
-| **Response** | `PlatformStatistics` |
-
-```json
-{
-  "success": true,
-  "message": "Platform statistics retrieved.",
-  "data": {
-    "users": { "total": 128, "active": 121, "inactive": 7, "verified": 64, "deleted": 3, "superusers": 2 },
-    "conversations": 940,
-    "messages": 11302,
-    "searches": 2210,
-    "favorites": 388,
-    "requests": 51204,
-    "cache": { "hits": 9021, "misses": 1440, "hit_rate": 0.862 },
-    "uptime_seconds": 84213.4
-  },
-  "meta": { "request_id": "…" }
-}
-```
-
-**Notes** — Stored totals are platform-wide; the `requests` and `cache` figures describe **one
-process**, so behind several workers they differ between calls. Do not present them as a platform
-total.
-
----
-
-#### Database statistics
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/admin/statistics/database` |
-| **Description** | Exact row counts per table plus connection-pool state and probe latency. |
-| **Auth / Role** | Superuser / **superuser** |
-| **Status codes** | `200`, `401`, `403` |
-| **Response** | `DatabaseStatistics` — `{ healthy, latency_ms, host, pool, tables, rows }` |
-
-**Notes** — Counts are exact rather than estimated; the tables are small enough for that to be cheap.
-
----
-
-#### Cache statistics
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/admin/statistics/cache` |
-| **Description** | Hit and miss counters for this worker plus what each namespace holds. |
-| **Auth / Role** | Superuser / **superuser** |
-| **Status codes** | `200`, `401`, `403` |
-| **Response** | `Record<string, unknown>` |
-
-**Notes** — Entry counts come from a scan and are a snapshot, not a live figure.
-
----
-
-#### Redis statistics
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/admin/statistics/redis` |
-| **Description** | Redis health, probe latency, pool usage and how many times this worker rebuilt its pool. |
-| **Auth / Role** | Superuser / **superuser** |
-| **Status codes** | `200`, `401`, `403` |
-| **Response** | `Record<string, unknown>` |
-
-**Notes** — A rising `reconnects` figure is the first sign of an unstable link — worth surfacing as
-a warning badge in an ops dashboard.
-
----
-
-### 17.11 Operations
-
-`GET /api/v1/system/health` is **public**. Every other endpoint in this section requires a
-**superuser**.
-
-#### Deep health report
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/system/health` |
-| **Description** | Dependency status alongside the pressure the process is under. |
-| **Auth / Role** | None / — |
-| **Status codes** | `200` |
-| **Response** | `SystemHealthReport` |
-
-**Notes** — Open deliberately, so an orchestrator can read it without holding credentials; it
-exposes no user data and no configuration secrets. **Always answers `200`** so the report stays
-readable while things are broken — use `/health/ready` for a readiness gate. `status` is `degraded`
-when one dependency fails and `unhealthy` when all do. Exempt from rate limiting.
-
----
-
-#### Runtime metrics for this worker
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/system/metrics` |
-| **Description** | Everything measured since this process started. |
-| **Auth / Role** | Superuser / **superuser** |
-| **Status codes** | `200`, `401`, `403` |
-| **Response** | `MetricsResponse` (message `"Metrics retrieved."`) |
-
-Contents: request counts and durations (mean, p50, p95, p99, maximum), the slowest recent requests
-with their request ids, cache hit/miss rates per namespace, latency and failure counts for Groq,
-Tavily, Nominatim and Overpass, rate-limit rejections, streaming counts and background-task runs.
-
-**Notes** — Percentiles are read off fixed buckets, so a reported p95 is the upper edge of its
-bucket rather than an exact sample. Behind several workers each reply covers only the worker that
-answered.
-
----
-
-#### Reset the metrics counters
-
-| | |
-| --- | --- |
-| **Method / Route** | `DELETE /api/v1/system/metrics` |
-| **Description** | Clears every counter and returns the snapshot taken immediately before. |
-| **Auth / Role** | Superuser / **superuser** |
-| **Status codes** | `200`, `401`, `403` |
-| **Response** | `MetricsResponse` (message `"Metrics reset."`) |
-
-**Notes** — Useful right after a deployment, so the previous release's numbers are not averaged into
-the new one.
-
----
-
-#### Cache state and effectiveness
-
-| | |
-| --- | --- |
-| **Method / Route** | `GET /api/v1/system/cache` |
-| **Description** | What the cache holds per namespace, with hit/miss counters and Redis pool usage. |
-| **Auth / Role** | Superuser / **superuser** |
-| **Status codes** | `200`, `401`, `403` |
-| **Response** | `CacheReport` (message `"Cache report retrieved."`) |
-
-**Notes** — A namespace reporting `error` could not be read; the cache keeps working because every
-operation on it fails open.
-
----
-
-#### Purge cached payloads
-
-| | |
-| --- | --- |
-| **Method / Route** | `DELETE /api/v1/system/cache` |
-| **Description** | Deletes cached payloads from one namespace or all of them. |
-| **Auth / Role** | Superuser / **superuser** |
-| **Request body** | `CachePurgeRequest` — `{ "namespace": "…" \| null }` (≤64 chars; omit to clear everything) |
-| **Status codes** | `200`, `401`, `403`, `422` |
-| **Response** | `CachePurgeResult` — `{ removed, namespace }` |
-
-**Notes** — A blunt instrument kept for incidents. Ordinary invalidation happens on its own when
-the underlying data changes.
-
----
-
-#### Run the housekeeping jobs
-
-| | |
-| --- | --- |
-| **Method / Route** | `POST /api/v1/system/maintenance` |
-| **Description** | Runs the background cleanups: abandoned conversations, expired provider-cache rows, aged search history, rotated log files and orphaned uploads. |
-| **Auth / Role** | Superuser / **superuser** |
-| **Request body** | `MaintenanceRequest` |
-| **Status codes** | `202`, `401`, `403`, `422` |
-| **Response** | `MaintenanceResponse` (message `"Maintenance scheduled."`) |
-
-| Field | Type | Default | Description |
+| Method | Path | Auth | Summary |
 | --- | --- | --- | --- |
-| `tasks` | `MaintenanceTask[] \| null` | `null` (all) | `conversations`, `expired_cache`, `search_history`, `logs`, `temporary_files` |
-| `wait` | `boolean` | `false` | Run inline and return per-job results instead of scheduling |
+| `POST` | `/location/geocode` | ✅ | Resolve an address into coordinates |
+| `POST` | `/location/reverse-geocode` | ✅ | Resolve coordinates into an address |
+| `POST` | `/location/search` | ✅ | Search for a place by name |
+| `POST` | `/location/nearby` | ✅ | Find businesses near a point |
+| `GET` | `/location/me` | ✅ | Get my stored location |
+| `DELETE` | `/location/me` | ✅ | Forget my stored location |
+| `GET` | `/location/history` | ✅ | List my location searches |
+| `GET` | `/location/history/statistics` | ✅ | My location statistics |
+| `DELETE` | `/location/history/{entry_id}` | ✅ | Delete one location search |
+| `DELETE` | `/location/history` | ✅ | Clear my location history |
+
+---
+
+### `POST /api/v1/location/nearby`
+
+Finds businesses around a point. 🔒 **Auth required.**
+
+**Request body — `NearbySearchRequest`**
+
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `category` | `PlaceCategory` \| null | — | | Kind of place to look for |
+| `keyword` | string \| null | — | | Free text matched against names; a category is inferred from it |
+| `latitude` · `longitude` | number \| null | — | ±90 / ±180 | Centre of the search |
+| `address` | string \| null | — | | Address to geocode and search around |
+| `radius_meters` | integer | — | 50–50000, default `3000` | How far to search |
+| `limit` | integer | — | 1–100, default `20` | Maximum places |
+| `open_now` | boolean | — | default `false` | Keep only places whose hours say they are open |
+| `sort_by` | `relevance` \| `distance` \| `rating` \| `name` | — | default `relevance` | Ordering |
+| `save_location` | boolean | — | default `true` | Remember these coordinates for later requests |
+
+Supply **either** coordinates **or** an `address`. With neither, the user's stored location is used.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/location/nearby \
+  -H "Authorization: Bearer $ACCESS" -H 'Content-Type: application/json' \
+  -d '{"category":"pharmacy","latitude":33.7078,"longitude":73.0563,"radius_meters":2000}'
+```
+
+**`200` — `NearbyResponse`** → `category`, `center`, `radius_meters`, `location`, `results`,
+`total`, `provider`, `cached`, `duration_ms`.
+
+**`BusinessResult`**
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `name` | string | Name of the place |
+| `category` | `PlaceCategory` | Category it was matched under |
+| `osm_type` · `osm_id` | string · integer | OpenStreetMap element |
+| `latitude` · `longitude` | number | Coordinates |
+| `address` · `city` | string \| null | When tagged |
+| `distance_meters` | number | Distance from the search centre |
+| `osm_url` | string | Link to the place on OpenStreetMap |
+| `phone` · `website` | string \| null | When tagged |
+| `opening_hours` | object \| null | `{ raw, open_now }` |
+| `rating` | number \| null | When the data carries one |
+| `completeness` · `popularity` · `rank_score` | number | Ranking signals, 0–1 |
+| `tags` | object | Remaining OpenStreetMap tags |
+
+**Errors** — `404 no_places_found` · `422 location_required` · `502 places_error` ·
+`503 maps_unavailable` · `504 places_timeout`
+
+> Data comes from **OpenStreetMap**, which is community-maintained: `phone`, `website`,
+> `opening_hours` and `rating` are frequently `null`. Design for their absence.
+> `rank_score` blends distance, completeness and popularity — the default ordering.
+> `osm_url` is a ready-made "view on map" link.
+
+---
+
+### `POST /api/v1/location/geocode`
+
+**Request body — `GeocodeRequest`** — `address` (2–500, required), `country_code` (bias),
+`limit` (1–10, default 1).
+**`200` — `LocationResponse[]`**
+
+### `POST /api/v1/location/reverse-geocode`
+
+**Request body — `ReverseGeocodeRequest`** — `latitude` (±90, required), `longitude` (±180, required).
+**`200` — `LocationResponse`**
+
+### `POST /api/v1/location/search`
+
+**Request body — `PlaceSearchRequest`** — `query` (2–500, required), `latitude`, `longitude`
+(bias), `country_code`, `limit` (1–20, default 5).
+**`200` — `LocationResponse[]`**
+
+**`LocationResponse`** — `display_name`, `latitude`, `longitude`, `address`, `city`, `state`,
+`country`, `country_code`, `postal_code`, `place_type`, `osm_url`, `provider`, `cached`.
+
+### `GET` / `DELETE /api/v1/location/me`
+
+**`UserLocation`** → `latitude`, `longitude`, `updated_at`, `city`, `country`.
+
+### Location history
+
+`GET /location/history` (paginated), `GET /location/history/statistics`,
+`DELETE /location/history/{entry_id}`, `DELETE /location/history`.
+
+> Nominatim and Overpass are **free, rate-limited community infrastructure**. Responses are
+> cached server-side. Debounce typeahead geocoding aggressively — at least 500 ms.
+
+---
+
+## Module · Properties
+
+`/api/v1/properties` — 5 endpoints. **Public** — a visitor can browse before signing up.
+
+| Method | Path | Auth | Summary |
+| --- | --- | --- | --- |
+| `GET` | `/properties` | — | Browse properties |
+| `GET` | `/properties/facets` | — | Filter options |
+| `POST` | `/properties/search` | — | Search properties |
+| `POST` | `/properties/recommend` | — | Recommend properties |
+| `GET` | `/properties/{property_id}` | — | Get a property |
+
+---
+
+### `GET /api/v1/properties`
+
+The catalogue, newest first.
+
+| Parameter | In | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `q` | query | string | — | Free-text term (≤ 200) |
+| `city` | query | string | — | City, matched case-insensitively |
+| `area` | query | string | — | Neighbourhood, matched as a **prefix** — `DHA` finds `DHA Phase 5` |
+| `property_type` | query | `PropertyType[]` | — | Repeatable |
+| `listing_type` | query | `sale` \| `rent` | — | |
+| `status` | query | `PropertyStatus` | `available` | Send explicitly to widen |
+| `min_price` · `max_price` | query | number | — | Price bounds |
+| `min_bedrooms` · `max_bedrooms` | query | integer | — | Bedroom bounds |
+| `page` · `page_size` · `sort_by` · `sort_order` | query | | | Standard pagination |
+
+`sort_by` accepts `created_at`, `price`, `area_sqft`, `bedrooms`, `city`.
+
+**`200` — `PropertySummary[]`** with `meta.pagination`:
 
 ```json
-{ "tasks": ["expired_cache", "logs"], "wait": true }
+{
+  "id": "6f1a2b3c-…",
+  "title": "3 Bedroom Apartment in F-11",
+  "city": "Islamabad",
+  "area": "F-11",
+  "property_type": "apartment",
+  "listing_type": "sale",
+  "status": "available",
+  "price": "42500000.00",
+  "currency": "PKR",
+  "bedrooms": 3,
+  "bathrooms": 2,
+  "area_sqft": 1850,
+  "thumbnail": "https://…"
+}
 ```
 
-**Notes** — By default the jobs are scheduled and the response returns immediately with
-`scheduled: true`, which makes this safe to trigger from a cron ping. Each job takes a short Redis
-lock, so triggering it on every worker at once still does the work once. Deletes are batched, and a
-job that fails is reported in `failed` without stopping the others.
+> **`price` is a decimal *string*, never a float** — it is quoted to a customer and would be
+> reconciled against a payment processor. Parse it with a decimal library, not `parseFloat`.
+> `bedrooms` and `bathrooms` are `null` on plots, offices and shops: an empty plot has no
+> bedrooms, which is different from having zero.
 
 ---
 
-## 18. Streaming Integration Guide
+### `POST /api/v1/properties/search`
 
-### 18.1 Why not `EventSource`
+The same search, taking criteria in a body — use it when the filter set is too large for a query
+string.
 
-The browser's `EventSource` API only issues `GET` requests and cannot set custom headers, so it can
-neither send the JSON body nor the `Authorization` header these endpoints need. Use `fetch()` with
-a `ReadableStream` reader.
+**Request body — `PropertyFilters`** — `query`, `city`, `area`, `property_types[]`,
+`listing_type`, `status` (default `available`, send `null` for every state), `min_price`,
+`max_price`, `min_bedrooms`, `max_bedrooms`, `min_bathrooms`, `min_area_sqft`, `max_area_sqft`.
 
-### 18.2 A reusable SSE reader
+**`200` — `PropertySummary[]`** with `meta.pagination`.
 
-```ts
-// lib/api/stream.ts
-export type SSEHandler = (event: Record<string, unknown>) => void;
+**Errors** — `422 validation_error` for an **inverted range**:
 
-export async function readSSE(
-  response: Response,
-  onEvent: SSEHandler,
-): Promise<void> {
-  if (!response.body) throw new Error("This browser does not support streaming responses.");
+```json
+{ "field": "body", "message": "Value error, min_price cannot exceed max_price", "type": "value_error" }
+```
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
+> An inverted range is rejected rather than silently returning nothing — an empty result reads
+> as "no such property" when it is really a bug in the caller.
 
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
+---
 
-      buffer += decoder.decode(value, { stream: true });
+### `POST /api/v1/properties/recommend`
 
-      // Frames are separated by a blank line.
-      const frames = buffer.split("\n\n");
-      buffer = frames.pop() ?? "";
+Ranks the catalogue against what a customer wants and returns the best matches **with reasons**.
 
-      for (const frame of frames) {
-        for (const line of frame.split("\n")) {
-          if (!line.startsWith("data:")) continue;   // ignore ":" keep-alive comments
-          const payload = line.slice(5).trim();
-          if (payload === "[DONE]") return;          // terminal sentinel
-          try {
-            onEvent(JSON.parse(payload));
-          } catch {
-            // A partial frame can never reach here because we split on "\n\n",
-            // so a parse failure means malformed output worth surfacing.
-            console.warn("Unparseable SSE frame", payload);
-          }
-        }
-      }
-    }
-  } finally {
-    reader.releaseLock();
+**Request body — `RecommendationRequest`** (at least one preference required)
+
+| Field | Type | Constraints | Description |
+| --- | --- | --- | --- |
+| `message` | string \| null | ≤ 1000 | **Free text** — preferences are read out of it |
+| `city` | string \| null | | Preferred city |
+| `areas` | string[] \| null | | Preferred neighbourhoods |
+| `budget` | number \| string \| null | > 0 | What they can spend |
+| `listing_type` | `sale` \| `rent` \| null | | Buying or renting |
+| `property_types` | `PropertyType[]` \| null | | Kinds of interest |
+| `bedrooms` · `bathrooms` | integer \| null | 0–50 | Rooms wanted |
+| `limit` | integer | 1–25, default `5` | Recommendations to return |
+
+```bash
+curl -X POST http://localhost:8000/api/v1/properties/recommend \
+  -H 'Content-Type: application/json' \
+  -d '{"message": "I need a 3 bedroom apartment in Islamabad, budget around 4 crore"}'
+```
+
+**`200` — `PropertyRecommendation[]`**
+
+```json
+[
+  {
+    "property": { "id": "…", "title": "Modern 3 Bed Flat, F-7", "price": "47300000.00", "…": "…" },
+    "score": 0.834,
+    "reasons": [
+      "In Islamabad",
+      "Has the 3 bedrooms you wanted",
+      "Mentions bedroom, apartment, islamabad",
+      "Matches the apartment you asked for"
+    ]
   }
-}
+]
 ```
 
-### 18.3 Streaming a chat reply
+> **Constraints are scored, not filtered.** A customer saying "around 15 million" means
+> approximately, and a hard filter drops the 15.4M flat that is exactly what they meant. A
+> listing slightly over budget still appears, ranked lower. `score` runs 0–1; `reasons` are
+> written in plain language — **render them**, they explain the ranking.
+> `message` understands local money units — *lac*, *crore*, *k*, *million*. `2.5 crore` parses
+> as 25,000,000. Explicit fields win over anything read from the text.
+> With no `listing_type`, the **budget infers one**: under PKR 1,000,000 is read as a monthly
+> rent, above it as a purchase — a sale price and a rent are different units and ranking both
+> against one budget is meaningless.
 
-```ts
-// lib/api/chat.ts
-import { readSSE } from "./stream";
+---
 
-export interface StreamChatOptions {
-  message: string;
-  conversationId?: string;
-  accessToken: string;
-  signal?: AbortSignal;
-  onStart?: (e: { conversation_id: string; title: string; model: string; created: boolean; user_message_id: string }) => void;
-  onDelta?: (text: string) => void;
-  onDone?: (e: { conversation_id: string; message_id: string; usage: TokenUsage; latency_ms: number }) => void;
-  onError?: (e: { code: string; message: string }) => void;
-}
+### `GET /api/v1/properties/facets`
 
-const BASE = process.env.NEXT_PUBLIC_API_BASE_URL!;
+The values the catalogue can actually be filtered by.
 
-export async function streamChat(opts: StreamChatOptions): Promise<void> {
-  const response = await fetch(`${BASE}/api/v1/chat/stream`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "text/event-stream",
-      Authorization: `Bearer ${opts.accessToken}`,
-    },
-    body: JSON.stringify({
-      message: opts.message,
-      conversation_id: opts.conversationId ?? null,
-    }),
-    signal: opts.signal,
-  });
+| Parameter | In | Type | Description |
+| --- | --- | --- | --- |
+| `city` | query | string | Narrow the area list to one city |
 
-  // Failures *before* the stream opens are ordinary HTTP errors with the JSON envelope.
-  if (!response.ok) {
-    const envelope = await response.json().catch(() => null);
-    const code = envelope?.meta?.error?.code ?? "internal_error";
-    const message = envelope?.message ?? response.statusText;
-    opts.onError?.({ code, message });
-    throw Object.assign(new Error(message), { status: response.status, code });
-  }
+**`200` — `PropertyFacets`** → `cities`, `areas`, `property_types`, `listing_types`,
+`min_price`, `max_price`, `counts_by_city`.
 
-  await readSSE(response, (event) => {
-    switch (event.event) {
-      case "start":  opts.onStart?.(event as never); break;
-      case "delta":  opts.onDelta?.(event.content as string); break;   // append verbatim
-      case "done":   opts.onDone?.(event as never); break;
-      case "error":  opts.onError?.(event as never); break;
-    }
-  });
-}
-```
+> **Build your filter controls from this**, not from a hard-coded list that drifts.
 
-### 18.4 Cancelling with `AbortController`
+---
 
-```ts
-const controller = new AbortController();
+### `GET /api/v1/properties/{property_id}`
 
-// Kick off the stream.
-streamChat({
-  message: "Explain database indexes.",
-  accessToken,
-  signal: controller.signal,
-  onDelta: (text) => setReply((prev) => prev + text),
-}).catch((err) => {
-  if (err.name === "AbortError") return;   // user pressed Stop — not an error
-  showToast(err.message);
-});
+One listing in full.
 
-// Later, from a "Stop generating" button:
-controller.abort();
-```
+**`200` — `PropertyResponse`** — every `PropertySummary` field plus `description`, `address`,
+`parking_spaces`, `furnished`, `amenities`, `latitude`, `longitude`, `gallery`,
+`nearby_landmarks`, `owner_name`, `owner_phone`, `created_at`, `updated_at`.
 
-Aborting closes the connection; the server notices the cancellation and stops generating. The
-partial reply is **not** persisted, so nothing needs cleaning up client-side beyond your own state.
-Always abort in a React `useEffect` cleanup so a navigation does not leave a stream running.
+`amenities` is an **open map of flags** — keys seen in the catalogue include `gas`,
+`electricity`, `water`, `internet`, `security`, `lift`, `balcony`, `lawn`, `servant_quarter`,
+`central_ac`, `swimming_pool`, `generator`, `mezzanine`, `possession`. Treat unknown keys
+gracefully.
 
-### 18.5 Streaming a search answer
+**Errors** — `404 property_not_found`
 
-The search stream emits everything the chat stream does, **plus** four earlier events. A complete
-handler:
+---
 
-```ts
-await readSSE(response, (event) => {
-  switch (event.event) {
-    case "location_required":
-      // Terminal. Ask for coordinates and retry the request with latitude/longitude.
-      askForLocation(event.message as string, event.category as string | null);
-      break;
-    case "places":
-      setPlaces(event.results as BusinessResult[]);
-      setCenter(event.center as Coordinates | null);
-      break;
-    case "decision":
-      setSearching((event.decision as SearchDecision).needs_search);
-      break;
-    case "sources":
-      setSources(event.results as SearchResult[]);   // render citation chips
-      break;
-    case "start":
-      setConversationId(event.conversation_id as string);
-      break;
-    case "delta":
-      setAnswer((prev) => prev + (event.content as string));
-      break;
-    case "done":
-      setUsage(event.usage as TokenUsage);
-      setStreaming(false);
-      break;
-    case "error":
-      setError(event as { code: string; message: string });
-      setStreaming(false);
-      break;
-  }
-});
-```
+## Module · Property Visits
 
-### 18.6 Streaming rules to respect
+`/api/v1/visits` — 5 endpoints. All require authentication.
 
-| Rule | Why |
+| Method | Path | Auth | Summary |
+| --- | --- | --- | --- |
+| `POST` | `/visits` | ✅ | Book a visit |
+| `GET` | `/visits` | ✅ | List my visits |
+| `GET` | `/visits/{visit_id}` | ✅ | Get a visit |
+| `PATCH` | `/visits/{visit_id}` | ✅ | Reschedule a visit |
+| `DELETE` | `/visits/{visit_id}` | ✅ | Cancel a visit |
+
+---
+
+### `POST /api/v1/visits`
+
+Books a viewing. 🔒 **Auth required.** → `201 Created`
+
+**Request body — `VisitCreate`**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `property_id` | string (uuid) | ✅ | Property to view |
+| `visit_date` | string (date) | ✅ | `YYYY-MM-DD`, local |
+| `visit_time` | string (time) | ✅ | `HH:MM`, local |
+| `notes` | string \| null | — | Anything to pass on (≤ 5000) |
+
+**Rules enforced**
+
+| Rule | Failure |
 | --- | --- |
-| Append `delta.content` **verbatim** | A fragment is often just the space between two words. Trimming destroys the spacing. |
-| Treat `done` and `error` as terminal | Exactly one of them arrives per stream. |
-| Stop at `data: [DONE]` | The sentinel marks the end; nothing follows it. |
-| Ignore lines starting with `:` | Keep-alive comments. |
-| Handle pre-stream HTTP errors separately | `401`, `429`, `503` arrive as status codes, not events. |
-| Do not retry a stream automatically | The user's message is already persisted; a blind retry duplicates it. Offer a "Regenerate" button instead. |
-| Disable the send button while streaming | Prevents the `409 duplicate_request` path entirely. |
+| Property must still be available | `409 property_unavailable` |
+| Slot between **10:00 and 18:00**, any day | `422 invalid_visit_slot` |
+| At least **2 hours' notice** | `422 invalid_visit_slot` |
+| No more than **90 days** ahead | `422 invalid_visit_slot` |
+| **One open viewing per property per customer** | `409 visit_already_booked` |
 
-### 18.7 Next.js specifics
+The duplicate-booking conflict carries the existing booking:
 
-- Stream from a **Client Component** (`"use client"`). Server Components cannot hold the incremental
-  UI state.
-- If you proxy through a Next.js Route Handler, set `export const runtime = "edge"` or
-  `export const dynamic = "force-dynamic"` and pipe `response.body` through unchanged — do not
-  `await response.text()`, which buffers the whole stream and defeats the point.
-- Disable response buffering in any reverse proxy in front of the backend
-  (`proxy_buffering off;` in nginx), or tokens arrive in one burst at the end.
+```json
+{ "code": "visit_already_booked", "message": "You already have a visit booked for this property. Reschedule it instead of booking a second one.",
+  "details": { "visit_id": "9a8b7c6d-…" } }
+```
+
+**`201` — `VisitResponse`** → `id`, `property_id`, `property` (a `PropertySummary`),
+`visit_date`, `visit_time`, `status`, `notes`, `cancellation_reason`, `cancelled_at`,
+`created_at`, `updated_at`.
+
+**Errors** — `404 property_not_found` · plus the table above
+
+> Read the bookable window from `GET /api/v1/company` → `visit_hours` rather than hard-coding
+> 10:00–18:00. On `visit_already_booked`, offer "reschedule the existing one" using the
+> `visit_id` in the details. Booking raises a notification and an activity entry.
 
 ---
 
-## 19. File Upload Integration Guide
+### `GET /api/v1/visits`
 
-### 19.1 Contract
+A page of the user's viewings, **soonest first**. 🔒 **Auth required.**
+
+| Parameter | In | Type | Description |
+| --- | --- | --- | --- |
+| `status` | query | `VisitStatus` | Restrict to one lifecycle state |
+| `upcoming` | query | boolean | Only viewings still ahead |
+| `page` · `page_size` · `sort_by` · `sort_order` | query | | Standard pagination |
+
+**`200` — `VisitResponse[]`** — each carries a `property` summary, so no lookup per row.
+
+---
+
+### `GET /api/v1/visits/{visit_id}` · `PATCH` · `DELETE`
+
+- **`GET`** — one viewing with its property. `404 visit_not_found`.
+- **`PATCH`** — `VisitUpdate` → `visit_date`, `visit_time` (both required), `notes`. The new
+  slot is validated exactly as a new booking. A viewing already completed or cancelled is
+  rejected with `422 invalid_visit_slot`.
+- **`DELETE`** — `VisitCancel` → `{ "reason": "…" }` (optional body). Free of charge, any time.
+
+All three return **`200` — `VisitResponse`**.
+
+> Cancelling **keeps** the viewing with `status: "cancelled"` rather than deleting it, so the
+> history stays honest. Cancelling an already-cancelled viewing succeeds without overwriting the
+> original reason.
+
+---
+
+## Module · Customer Support
+
+`/api/v1/support` — 11 endpoints. Tickets, complaints, refunds, escalation and the FAQ library.
+
+| Method | Path | Auth | Summary |
+| --- | --- | --- | --- |
+| `GET` | `/support/faqs` | — | List answered questions |
+| `GET` | `/support/faqs/categories` | — | List FAQ categories |
+| `POST` | `/support/tickets` | ✅ | Raise a support ticket |
+| `GET` | `/support/tickets` | ✅ | List my tickets |
+| `GET` | `/support/tickets/{ticket_id}` | ✅ | Get a ticket |
+| `POST` | `/support/complaints` | ✅ | Submit a complaint |
+| `GET` | `/support/complaints` | ✅ | List my complaints |
+| `POST` | `/support/refunds` | ✅ | Request a refund |
+| `GET` | `/support/refunds` | ✅ | List my refund requests |
+| `GET` | `/support/refunds/summary` | ✅ | My refund position |
+| `POST` | `/support/escalate` | ✅ | Escalate to a human agent |
+
+> **A ticket is the spine.** A complaint or a refund request always *attaches* to one, so however
+> a conversation starts there is a single reference number a customer can quote.
+
+---
+
+### `GET /api/v1/support/faqs`
+
+The answered-questions library. **Public.**
+
+| Parameter | In | Type | Description |
+| --- | --- | --- | --- |
+| `q` | query | string | Free-text term (≤ 200) — searches questions, keywords **and** bodies, best match first |
+| `category` | query | string | Restrict to one category |
+| `limit` | query | integer | 1–100 |
+
+**`200` — `FaqResponse[]`** → `id` (stable, deep-linkable), `category`, `question`,
+`answer` (**Markdown** — may contain headings, lists and tables).
+
+> These are the **same answers the AI assistant quotes**, so a help centre built on this
+> endpoint can never contradict the assistant. Render the answer with a Markdown component.
+
+### `GET /api/v1/support/faqs/categories`
+
+**Public.** **`200` — `string[]`** → currently `["Renting","Buying","Documents","Company","Payments","Visits"]`
+
+---
+
+### `POST /api/v1/support/tickets`
+
+Opens a ticket. 🔒 **Auth required.** → `201 Created`
+
+**Request body — `TicketCreate`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `category` | `TicketCategory` | ✅ | `booking_issue` \| `payment_issue` \| `property_issue` \| `refund` \| `complaint` \| `technical_issue` \| `other` |
+| `subject` | string | ✅ | 3–255 |
+| `description` | string | ✅ | 10–5000 |
+| `priority` | `TicketPriority` \| null | — | Omit to derive from the category |
+
+**`201` — `TicketResponse`**
+
+```json
+{
+  "id": "…",
+  "ticket_number": "QRY-7A9EE4",
+  "category": "payment_issue",
+  "priority": "high",
+  "status": "open",
+  "subject": "Token payment not showing against my booking",
+  "description": "…",
+  "assigned_to": null,
+  "escalated": false,
+  "resolved_at": null,
+  "created_at": "…",
+  "updated_at": "…"
+}
+```
+
+> **`ticket_number` is what the customer quotes** — short and readable over a phone line, unlike
+> the UUID. Show it prominently.
+> Omitting `priority` raises **payment and refund** tickets at `high` automatically: a customer
+> should not have to know to escalate something that is costing them money.
+> Raising a ticket fires a notification and an activity entry in the background.
+
+---
+
+### `GET /api/v1/support/tickets`
+
+| Parameter | In | Type | Description |
+| --- | --- | --- | --- |
+| `status` | query | `TicketStatus` | `open` \| `pending` \| `resolved` \| `closed` |
+| `category` | query | `TicketCategory` | Subject area |
+| `q` | query | string | Matches reference, subject and body |
+| `page` · `page_size` · `sort_by` · `sort_order` | query | | Standard pagination |
+
+**`200` — `TicketResponse[]`**, newest first.
+
+### `GET /api/v1/support/tickets/{ticket_id}`
+
+**`200` — `TicketResponse`** · **Errors** — `404 ticket_not_found`
+
+---
+
+### `POST /api/v1/support/complaints`
+
+Records a complaint **and raises a ticket to track it**. 🔒 **Auth required.** → `201 Created`
+
+**Request body — `ComplaintCreate`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `complaint_type` | `ComplaintType` | ✅ | `wrong_information` \| `agent_behaviour` \| `late_response` \| `payment_issue` \| `booking_issue` \| `property_condition` \| `other` |
+| `description` | string | ✅ | 10–5000 |
+| `subject` | string \| null | — | ≤ 255 — derived from the type when omitted |
+| `ticket_id` | string (uuid) \| null | — | Attach to an existing ticket instead of raising one |
+
+**`201` — `ComplaintResponse`** → `id`, `ticket_id`, `complaint_type`, `description`, `status`,
+`resolution`, `resolved_at`, timestamps.
+
+**Errors** — `404 ticket_not_found` when `ticket_id` names a ticket the account does not own
+
+### `GET /api/v1/support/complaints`
+
+Filterable by `status` (`submitted` \| `under_review` \| `resolved` \| `dismissed`). Paginated.
+
+---
+
+### `POST /api/v1/support/refunds`
+
+Opens a refund request **and raises a ticket**. 🔒 **Auth required.** → `201 Created`
+
+**Request body — `RefundCreate`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `amount` | number \| string | ✅ | > 0 |
+| `currency` | string | — | Exactly 3 chars, default `PKR` |
+| `reason` | string | ✅ | 10–5000 |
+| `ticket_id` | string (uuid) \| null | — | Attach to an existing ticket |
+
+**`201` — `RefundResponse`** → `id`, `ticket_id`, `amount`, `currency`, `reason`, `status`,
+`decision_note`, `processed_at`, timestamps.
+
+The workflow: **`pending` → `approved` → `processing` → `completed`**, or **`rejected`** with a
+reason in `decision_note`. A request opens as `pending`.
+
+> **`amount` comes back as a decimal string.** Send it as a string too. This figure is quoted to
+> a customer and would be reconciled against a payment processor; binary floats have no place in
+> either.
+
+### `GET /api/v1/support/refunds`
+
+Filterable by `status`. Paginated.
+
+### `GET /api/v1/support/refunds/summary`
+
+**`200` — `RefundSummary`** → `pending` (count), `outstanding_amount` (decimal string),
+`currency`.
+
+---
+
+### `POST /api/v1/support/escalate`
+
+Hands a conversation to a human agent. 🔒 **Auth required.**
+
+**Request body — `EscalationRequest`**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `ticket_id` | string (uuid) \| null | — | Ticket to escalate. **Omit and a ticket is raised first**, so a customer who has filed nothing can still reach a person in one call. |
+| `reason` | string \| null | — | Why the assistant could not help (≤ 5000) |
+
+**`200` — `EscalationResponse`**
+
+```json
+{
+  "ticket": { "ticket_number": "QRY-7A9EE4", "status": "pending", "priority": "high", "escalated": true, "…": "…" },
+  "reference": "QRY-7A9EE4",
+  "estimated_wait_minutes": 15,
+  "message": "I have passed this to a human agent. Your reference is **QRY-7A9EE4** and someone will be with you in about 15 minutes during office hours."
+}
+```
+
+**Errors** — `404 ticket_not_found` · `409 ticket_closed` (already resolved — raise a new one)
+
+> The ticket is marked `escalated`, moved to `pending` and lifted to `high` priority.
+> `message` is pre-written **Markdown** ready to drop into a chat transcript.
+> No agent is actually paged — the routing is mocked, but the state change is real.
+
+---
+
+## Module · Company
+
+`/api/v1/company` — 2 endpoints, both **public**.
+
+| Method | Path | Auth | Summary |
+| --- | --- | --- | --- |
+| `GET` | `/company` | — | Company profile |
+| `GET` | `/company/branches` | — | List offices |
+
+### `GET /api/v1/company`
+
+**`200` — `CompanyResponse`** → `name`, `tagline`, `description`, `founded_year`, `email`,
+`phone`, `whatsapp`, `website`, `services[]`, `working_hours[]`, `branches[]`, `social_links`,
+`visit_hours`.
+
+**`WorkingHoursResponse`** → `days`, `opens`, `closes`, `is_closed`.
+**`BranchResponse`** → `name`, `city`, `address`, `phone`, `latitude`, `longitude`, `is_head_office`.
+
+> `visit_hours` is a two-item list of `HH:MM` strings and **matches the rule the visit endpoints
+> enforce** — read your booking-form bounds from it.
+> `social_links` is an open map keyed by network (`facebook`, `instagram`, `linkedin`, `x`,
+> `youtube`). Iterate it rather than assuming keys.
+
+### `GET /api/v1/company/branches`
+
+| Parameter | In | Type | Description |
+| --- | --- | --- | --- |
+| `city` | query | string | Restrict to one city |
+
+**`200` — `BranchResponse[]`** — each carries coordinates, ready to pin on a map.
+
+---
+
+## Module · Notifications
+
+`/api/v1/notifications` — 6 endpoints. All require authentication.
+
+| Method | Path | Auth | Summary |
+| --- | --- | --- | --- |
+| `GET` | `/notifications` | ✅ | List my notifications |
+| `DELETE` | `/notifications` | ✅ | Clear my notifications |
+| `GET` | `/notifications/unread-count` | ✅ | My unread count |
+| `PATCH` | `/notifications/read-all` | ✅ | Mark everything read |
+| `PATCH` | `/notifications/{notification_id}/read` | ✅ | Mark one read |
+| `DELETE` | `/notifications/{notification_id}` | ✅ | Delete a notification |
+
+### The notification object
+
+**`NotificationResponse`**
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `id` | string (uuid) | Identifier |
+| `type` | `NotificationType` | The specific event — 20 values, see [Enumerations](#enumerations) |
+| `category` | `NotificationCategory` | `chat` \| `search` \| `property` \| `support` \| `account` \| `system` \| `image` |
+| `priority` | `NotificationPriority` | `low` \| `normal` \| `high` \| `critical` |
+| `title` | string | Short headline |
+| `message` | string | Body text |
+| `icon` | string \| null | Icon identifier, e.g. `life-buoy`, `calendar-check`, `key`, `sparkles` |
+| `read` | boolean | Whether the user has seen it |
+| `read_at` | string (date-time) \| null | When it was read |
+| `action_url` | string \| null | Where to navigate on click, e.g. `/support/tickets/{id}` |
+| `metadata` | object | Structured context — often carries the related record's id |
+| `created_at` · `updated_at` | string (date-time) | UTC |
+
+> `icon` is a **name**, not a URL — map it onto your icon set. The values in use are Lucide-style
+> identifiers.
+> Notifications are written from **background tasks**, so one may appear a moment *after* the
+> request that caused it returns. Refresh the badge shortly after an action, or on focus.
+
+---
+
+### `GET /api/v1/notifications`
+
+| Parameter | In | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `category` | query | `NotificationCategory` | — | Restrict to one grouping |
+| `unread` | query | boolean | `false` | Only entries not yet seen |
+| `page` · `page_size` · `sort_by` · `sort_order` | query | | | Standard pagination |
+
+**`200` — `NotificationResponse[]`**, newest first.
+
+### `GET /api/v1/notifications/unread-count`
+
+**`200` — `UnreadCountResponse`**
+
+```json
+{ "unread": 7, "by_category": { "property": 1, "support": 3, "account": 3 } }
+```
+
+> The total is **cached** — a badge is read on nearly every page load while it changes rarely —
+> and adjusted as entries are read or removed. A cache miss falls back to counting in the
+> database, so the number is always correct, just occasionally slower. Poll it at a relaxed
+> interval (30–60 s) or refresh on window focus.
+
+### `PATCH /api/v1/notifications/{notification_id}/read`
+
+**`200` — `NotificationResponse`** · **Errors** — `404 notification_not_found`
+
+> **Idempotent** — marking an already-read entry succeeds and preserves the original `read_at`.
+
+### `PATCH /api/v1/notifications/read-all`
+
+**`200` — `MarkedReadResponse`** → `{ "updated": 7 }`
+
+> Only unread rows are touched, so earlier `read_at` stamps survive and the count is meaningful.
+
+### `DELETE /api/v1/notifications/{notification_id}` · `DELETE /api/v1/notifications`
+
+**`200` — `ClearedResponse`** → `{ "deleted": 1 }` / `{ "deleted": 7 }`
+
+---
+
+## Module · Activity
+
+`/api/v1/activity` — 3 endpoints. All require authentication. An **append-only audit timeline**.
+
+| Method | Path | Auth | Summary |
+| --- | --- | --- | --- |
+| `GET` | `/activity` | ✅ | My activity timeline |
+| `GET` | `/activity/recent` | ✅ | My recent activity |
+| `DELETE` | `/activity` | ✅ | Clear my timeline |
+
+**`ActivityResponse`**
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `id` | string (uuid) | Identifier |
+| `activity_type` | `ActivityType` | 20 values — see [Enumerations](#enumerations) |
+| `title` | string | Short human-readable summary |
+| `description` | string \| null | Longer explanation |
+| `metadata` | object | Structured context |
+| `ip_address` | string \| null | Address the request came from |
+| `user_agent` | string \| null | Client that made it |
+| `created_at` · `updated_at` | string (date-time) | UTC |
+
+### `GET /api/v1/activity`
+
+| Parameter | In | Type | Description |
+| --- | --- | --- | --- |
+| `type` | query | `ActivityType` | Restrict to one kind of action |
+| `page` · `page_size` · `sort_by` · `sort_order` | query | | Standard pagination |
+
+**`200` — `ActivityResponse[]`**, newest first.
+
+### `GET /api/v1/activity/recent`
+
+| Parameter | In | Type | Default | Constraints |
+| --- | --- | --- | --- | --- |
+| `limit` | query | integer | `20` | 1–100 |
+
+**`200` — `ActivityResponse[]`** — no pagination; the shape a dashboard widget wants.
+
+### `DELETE /api/v1/activity`
+
+**`200` — `ClearedResponse`** → `{ "deleted": 42 }`
+
+> Erasing the timeline does **not** erase the records it describes — conversations, tickets and
+> visits are untouched. Say so in your confirmation dialog.
+> `ip_address` is only populated when the deployment sits behind a proxy it trusts; otherwise it
+> records the immediate peer.
+
+---
+
+## Module · Uploads
+
+`/api/v1/upload` — 3 endpoints. All require authentication. See [File uploads](#file-uploads)
+for formats, limits and the validation model.
+
+| Method | Path | Auth | Summary |
+| --- | --- | --- | --- |
+| `POST` | `/upload/avatar` | ✅ | Upload an avatar |
+| `POST` | `/upload/attachment` | ✅ | Upload an attachment |
+| `DELETE` | `/upload/{key}` | ✅ | Delete an uploaded file |
+
+### `POST /api/v1/upload/avatar`
+
+Stores a profile picture **and sets it on the account**. `multipart/form-data`. → `201 Created`
+
+| Part | Type | Required | Accepted |
+| --- | --- | --- | --- |
+| `file` | binary | ✅ | `image/jpeg`, `image/png`, `image/webp` |
+
+```bash
+curl -X POST http://localhost:8000/api/v1/upload/avatar \
+  -H "Authorization: Bearer $ACCESS" -F 'file=@me.png'
+```
+
+**`201` — `UploadResponse`**
+
+```json
+{
+  "key": "avatars/76d621fa18534fc68ab26f603ccf7a34.png",
+  "url": "/media/avatars/76d621fa18534fc68ab26f603ccf7a34.png",
+  "filename": "me.png",
+  "content_type": "image/png",
+  "size_bytes": 70
+}
+```
+
+> Raises an `avatar_updated` notification and an `avatar_changed` activity entry.
+
+### `POST /api/v1/upload/attachment`
+
+Stores a file ready to attach to a chat message. → `201 Created`
+
+**Accepted:** `image/jpeg`, `image/png`, `image/webp`, `image/gif`, `application/pdf`,
+`text/plain`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document` (.docx)
+
+**`201` — `UploadResponse`**
+
+### `DELETE /api/v1/upload/{key}`
+
+Removes a stored file by its **storage key** (the path may contain slashes:
+`/api/v1/upload/attachments/6f1c9a2e.png`).
+
+**`200` — `ClearedResponse`** → `{ "deleted": 1 }` or `{ "deleted": 0 }`
+
+> Deleting a file that is already gone is **not** an error — the caller's intent already holds.
+
+---
+
+## Module · Image Generation
+
+`/api/v1/images` — 5 endpoints. All require authentication.
+
+| Method | Path | Auth | Summary |
+| --- | --- | --- | --- |
+| `POST` | `/images/generate` | ✅ | Generate an image |
+| `GET` | `/images/history` | ✅ | My generated images |
+| `GET` | `/images/statistics` | ✅ | My image statistics |
+| `GET` | `/images/{image_id}` | ✅ | Get a generated image |
+| `DELETE` | `/images/{image_id}` | ✅ | Delete a generated image |
+
+---
+
+### `POST /api/v1/images/generate`
+
+Generates an image and returns the job. 🔒 **Auth required.** → `201 Created`
+
+**Request body — `GenerateImageRequest`**
+
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `prompt` | string | ✅ | 3–2000 | What to draw |
+| `negative_prompt` | string \| null | — | ≤ 2000 | What to keep out |
+| `width` | integer | — | 128–2048, default `1024` | Width in pixels |
+| `height` | integer | — | 128–2048, default `1024` | Height in pixels |
+| `seed` | integer \| null | — | ≥ 0 | Reproduce an earlier result |
+| `quality` | `ImageQuality` \| null | — | | Defaults to the saved preference |
+| `provider` | `ImageProvider` \| null | — | | Defaults to the deployment's |
+
+**`201` — `GeneratedImageResponse`**
+
+```json
+{
+  "id": "88724d5a-9cca-4d7c-9c81-05a06c124e11",
+  "prompt": "a small red cube on white",
+  "negative_prompt": null,
+  "provider": "pollinations",
+  "status": "completed",
+  "quality": "standard",
+  "width": 256,
+  "height": 256,
+  "seed": null,
+  "image_url": "/media/generated-images/88724d5a9cca4d7c9c8105a06c124e11.jpg",
+  "error": null,
+  "generation_time_ms": 1648,
+  "created_at": "…",
+  "updated_at": "…"
+}
+```
+
+> ### ⚠️ Check `status`, not the HTTP code
+>
+> A **provider failure comes back as `201` with `status: "failed"`** and the reason in `error` —
+> not as an HTTP error. The job row is written before the provider is called, and raising would
+> roll the transaction back and take that record with it, so a failed attempt would vanish from
+> the history instead of explaining itself.
+>
+> ```json
+> { "status": "failed", "image_url": null, "error": "The image provider rejected the request (502)." }
+> ```
+>
+> `image_url` is populated **only** when `status` is `completed`.
+
+**The one case that *is* an HTTP error:** naming a provider this deployment has not configured
+returns **`502 image_generation_failed`** and writes no history, because nothing was attempted:
+
+```json
+{
+  "code": "image_generation_failed",
+  "message": "The openai image provider is not configured on this deployment. It requires an OpenAI API key and the images client.",
+  "details": { "provider": "openai", "requires": "an OpenAI API key and the images client" }
+}
+```
+
+**Other errors** — `422 validation_error`
+
+> Generation is slow — allow **up to 120 seconds** and show progress. A successful job raises an
+> `image_generated` notification; a failure records an activity entry but deliberately raises no
+> notification, since the failure is already in the response being read.
+
+---
+
+### `GET /api/v1/images/history`
+
+| Parameter | In | Type | Description |
+| --- | --- | --- | --- |
+| `status` | query | `ImageStatus` | `pending` \| `processing` \| `completed` \| `failed` |
+| `page` · `page_size` · `sort_by` · `sort_order` | query | | Standard pagination |
+
+**`200` — `GeneratedImageResponse[]`**, newest first. Failed jobs are **included** and carry
+their reason; filter with `status=completed` to hide them.
+
+### `GET /api/v1/images/statistics`
+
+**`200` — `ImageStatisticsResponse`**
+
+```json
+{ "total": 1, "completed": 1, "failed": 0, "providers_available": ["pollinations"] }
+```
+
+> **`providers_available` is the live list.** Build a provider picker from it — everything else
+> in `ImageProvider` is declared but unconfigured and will return 502.
+
+### `GET /api/v1/images/{image_id}` · `DELETE /api/v1/images/{image_id}`
+
+**`200` — `GeneratedImageResponse`** / **`ClearedResponse`**. **Errors** — `404 image_not_found`
+
+> Delete removes the stored file **first**; if that fails the row is kept, so a history entry
+> never points at a file that is gone.
+
+---
+
+## Module · Favourites
+
+`/api/v1/favorites` — 7 endpoints. All require authentication. A favourite is a **pointer, not a
+copy**: it stores which entity was saved plus whatever payload you pass, so a list can be
+rendered later without calling the upstream provider again.
+
+| Method | Path | Auth | Summary |
+| --- | --- | --- | --- |
+| `POST` | `/favorites` | ✅ | Save a favourite |
+| `GET` | `/favorites` | ✅ | List my favourites |
+| `DELETE` | `/favorites` | ✅ | Remove favourites (bulk) |
+| `GET` | `/favorites/categories` | ✅ | My favourite categories |
+| `GET` | `/favorites/{favorite_id}` | ✅ | Get one favourite |
+| `PATCH` | `/favorites/{favorite_id}` | ✅ | Edit a favourite |
+| `DELETE` | `/favorites/{favorite_id}` | ✅ | Remove a favourite |
+
+**Request body — `AddFavoriteRequest`**
+
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `title` | string | ✅ | 1–255 | Display title |
+| `type` | `FavoriteType` | — | default `other` | `business` \| `place` \| `property` \| `hotel` \| `restaurant` \| `conversation` \| `search` \| `other` |
+| `external_id` | string | ✅ | 1–255 | Identifier in the upstream provider |
+| `item_metadata` | object | — | | Payload kept alongside the bookmark |
+
+**`FavoriteResponse`** → `id`, `user_id`, `title`, `type`, `external_id`, `metadata`,
+`created_at`, `updated_at`.
+
+> **Saving the same entity twice is not an error** — the second call refreshes the title and
+> payload. A place whose phone number changed should update the bookmark, not fail with a
+> conflict.
+> Note the asymmetry: you **send** `item_metadata`, you **receive** `metadata`.
+
+`GET /favorites` accepts `type` and `q`, plus standard pagination; `sort_by` accepts
+`created_at`, `updated_at`, `title`, `type`.
+`GET /favorites/categories` returns `FavoriteStats` → `total` and per-category counts.
+
+---
+
+## Module · Dashboard
+
+### `GET /api/v1/dashboard`
+
+One request answering "what have I been doing here". 🔒 **Auth required.**
+
+Aggregates chat and search activity, saved items, model usage and a recent-activity feed.
+
+> Built for a landing screen — prefer it over firing six separate list requests on load.
+
+---
+
+## Module · Health & Meta
+
+7 endpoints, all **public**.
+
+| Method | Path | Summary |
+| --- | --- | --- |
+| `GET` | `/` | Service root |
+| `GET` | `/api/v1` | API root |
+| `GET` | `/api/v1/version` | Version information |
+| `GET` | `/api/v1/health` | Aggregate health check |
+| `GET` | `/api/v1/health/live` | Liveness probe |
+| `GET` | `/api/v1/health/ready` | Readiness probe |
+| `GET` | `/api/v1/health/dependencies` | Dependency status |
+
+### `GET /api/v1/health`
+
+**`200` — `HealthCheck`**
+
+```json
+{
+  "status": "healthy",
+  "app_name": "Queryly",
+  "version": "1.0.0",
+  "environment": "development",
+  "uptime_seconds": 412.8,
+  "timestamp": "2026-08-05T21:07:57Z",
+  "components": [
+    { "name": "application", "status": "healthy", "latency_ms": null, "details": {} },
+    { "name": "database",    "status": "healthy", "latency_ms": 42.1, "details": {} },
+    { "name": "redis",       "status": "healthy", "latency_ms": 12.7, "details": {} }
+  ]
+}
+```
+
+> A dependency being down leaves the service **up and reporting itself degraded** rather than
+> crash-looping. `/health/live` answers without touching any dependency — use it for a liveness
+> probe; use `/health/ready` for readiness.
+
+### `GET /api/v1/version`
+
+**`200` — `VersionInfo`** → `app_name`, `version`, `api_version`, `environment`, `python_version`.
+
+### `GET /` and `GET /api/v1`
+
+**`200` — `ServiceInfo`** → `app_name`, `version`, `environment`, `description`, `docs_url`,
+`health_url`.
+
+---
+
+## Module · Administration
+
+13 endpoints. **Every one requires `role: "admin"`** and answers `403 forbidden` otherwise.
+
+| Method | Path | Summary |
+| --- | --- | --- |
+| `GET` | `/admin/users` | List accounts |
+| `GET` | `/admin/users/statistics` | Account statistics |
+| `GET` | `/admin/users/{user_id}` | Inspect an account |
+| `POST` | `/admin/users/{user_id}/enable` | Enable an account |
+| `POST` | `/admin/users/{user_id}/disable` | Disable an account |
+| `DELETE` | `/admin/users/{user_id}` | Close an account |
+| `GET` | `/admin/statistics` | Platform statistics |
+| `GET` | `/admin/statistics/database` | Database statistics |
+| `GET` | `/admin/statistics/redis` | Redis statistics |
+| `GET` | `/admin/statistics/cache` | Cache statistics |
+| `GET` | `/users` | Search accounts |
+| `GET` | `/users/statistics` | Account statistics |
+| `POST` | `/users/{user_id}/reactivate` | Reactivate an account |
+
+`GET /admin/users` accepts `q`, `is_active`, `is_verified`, **`role`** and `include_deleted`,
+plus standard pagination.
+
+> **Filter by `role`, not `is_superuser`.** `is_superuser` is derived and is not a filterable
+> column; passing it is rejected.
+> An administrator cannot disable, close or demote **their own** account, and **the last
+> remaining administrator cannot be closed** (`403 forbidden`).
+> `GET /admin/users/{user_id}` returns `AdminUserDetail` — identity, flags and per-aggregate
+> counts (conversations, messages, searches, favourites, total tokens).
+
+---
+
+## Module · Operations
+
+6 endpoints under `/api/v1/system`.
+
+| Method | Path | Auth | Summary |
+| --- | --- | --- | --- |
+| `GET` | `/system/health` | — | Deep health report |
+| `GET` | `/system/metrics` | admin | Runtime metrics for this worker |
+| `DELETE` | `/system/metrics` | admin | Reset the metrics counters |
+| `GET` | `/system/cache` | admin | Cache state and effectiveness |
+| `DELETE` | `/system/cache` | admin | Purge cached payloads |
+| `POST` | `/system/maintenance` | admin | Run the housekeeping jobs |
+
+### `GET /api/v1/system/health`
+
+**Public** — deliberately, so an orchestrator can read it without holding credentials. A fuller
+picture than `/health`: dependency status alongside connection-pool usage, upstream latency,
+throughput, error counts and cache hit rate.
+
+**Dependency hostnames are redacted from this response.** An anonymous caller has no use for
+them and they name the infrastructure. An administrator reads them from
+`/admin/statistics/database` and `/admin/statistics/redis`.
+
+It always answers `200`, so the report stays readable while things are broken — use
+`/health/ready` for a readiness gate.
+
+> The other five routes require `role: "admin"` and answer `403 forbidden` otherwise.
+> Metrics are **per worker process**, not cluster-wide. `POST /system/maintenance` runs the
+> retention sweeps (empty conversations, expired credentials, stale cache rows, temporary files).
+
+---
+
+## Streaming (SSE)
+
+Two endpoints stream: `POST /api/v1/chat/stream` and `POST /api/v1/search/stream`.
+
+### Protocol
 
 | Property | Value |
 | --- | --- |
-| Endpoint | `POST /api/v1/users/me/profile-picture` |
-| Method | `POST` |
-| Content type | `multipart/form-data` |
-| Field name | `file` |
-| Accepted types | `image/jpeg`, `image/png`, `image/webp` |
-| Maximum size | 5 MB (5 242 880 bytes) |
-| Success | `201 Created` with `ProfileImageResponse` |
-| Failures | `413 file_too_large`, `422 invalid_image`, `401`, `403` |
+| Method | `POST` (**not** `GET` — `EventSource` cannot be used) |
+| `Content-Type` (request) | `application/json` |
+| `Content-Type` (response) | `text/event-stream` |
+| Auth | `Authorization: Bearer <access_token>` |
+| Framing | One `data: <json>` line per event, blank line between events |
+| Terminator | `data: [DONE]` |
+| Response headers | `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`, `Connection: keep-alive` |
 
-### 19.2 Example with `FormData`
+**These endpoints do not use the JSON envelope** — they are the only exception in the API.
+
+Every event payload carries an `event` field naming its type.
+
+### Chat stream events
+
+| Event | When | Payload |
+| --- | --- | --- |
+| `start` | Once, before any token | `conversation_id`, `title`, `model`, `created`, `user_message_id` |
+| `delta` | Repeatedly | `content` — a fragment to **append** |
+| `done` | Once, terminal | `conversation_id`, `message_id`, `model`, `usage`, `finish_reason`, `latency_ms` |
+| `error` | Instead of `done` | `code`, `message` |
+
+**Verified trace** (`POST /chat/stream` with `{"message": "Say hello in 4 words."}`):
+
+```
+data: {"event":"start","conversation_id":"32f345fc-fcba-4841-b960-8af690f67860","title":"Say hello in 4 words.","model":"llama-3.3-70b-versatile","created":true,"user_message_id":"a1dccdfa-ab10-4146-8e6a-77791ca40c10"}
+
+data: {"event":"delta","content":"Hello"}
+
+data: {"event":"delta","content":" to"}
+
+data: {"event":"delta","content":" you"}
+
+data: {"event":"done","conversation_id":"32f345fc-fcba-4841-b960-8af690f67860","message_id":"1640a991-d21d-4167-8d35-38d8d9ba8fab","model":"llama-3.3-70b-versatile","usage":{"prompt_tokens":133,"completion_tokens":6,"total_tokens":139,"estimated":false},"finish_reason":"stop","latency_ms":294.48}
+
+data: [DONE]
+```
+
+### Search stream events
+
+The search stream adds two events **before** generation begins:
+
+| Event | When | Payload |
+| --- | --- | --- |
+| `decision` | First | `decision` — `{ needs_search, category, query, reason, confidence, decided_by }` |
+| `sources` | After searching, if it searched | `results` — an array of `SearchResult` |
+| `start` · `delta` · `done` · `error` | As for chat | |
+
+**Verified order:** `decision` → `sources` → `start` → `delta`… → `done` → `[DONE]`
+
+This is what lets you show a real progress sequence:
+
+```
+decision  → "Searching the web…"   (decision.reason explains why)
+sources   → render source cards     (before a single token arrives)
+start     → open the message bubble
+delta …   → stream text into it
+done      → show usage, finalise
+```
+
+### Whitespace is significant
+
+A `delta` fragment is often **just the space between two words** (`" to"` above). Concatenate
+fragments exactly as received. Do not trim them — the reply will lose its spacing.
+
+### Client implementation
+
+`EventSource` **cannot be used**: it only issues `GET` and cannot set an `Authorization` header.
+Use `fetch` with a streaming reader.
 
 ```ts
-// lib/api/upload.ts
-const BASE = process.env.NEXT_PUBLIC_API_BASE_URL!;
-const MAX_BYTES = 5 * 1024 * 1024;
-const ACCEPTED = ["image/jpeg", "image/png", "image/webp"];
-
-export interface ProfileImageResponse {
-  profile_picture_url: string;
-  content_type: string;
-  size_bytes: number;
-  uploaded_at: string;
-}
-
-export async function uploadAvatar(
-  file: File,
+async function streamChat(
+  message: string,
   accessToken: string,
-): Promise<ProfileImageResponse> {
-  // Client-side pre-checks save a round-trip; the server re-validates regardless.
-  if (!ACCEPTED.includes(file.type)) throw new Error("Choose a JPG, PNG or WEBP image.");
-  if (file.size > MAX_BYTES) throw new Error("Images must be 5 MB or smaller.");
-
-  const form = new FormData();
-  form.append("file", file);          // field name must be exactly "file"
-
-  const response = await fetch(`${BASE}/api/v1/users/me/profile-picture`, {
+  onEvent: (event: any) => void,
+  signal?: AbortSignal,
+) {
+  const response = await fetch("/api/v1/chat/stream", {
     method: "POST",
-    headers: { Authorization: `Bearer ${accessToken}` },
-    // Do NOT set Content-Type: the browser adds the multipart boundary itself.
-    body: form,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ message }),
+    signal,
   });
 
-  const envelope = await response.json();
+  // Failures BEFORE the stream opens are ordinary JSON errors.
   if (!response.ok) {
-    throw Object.assign(new Error(envelope.message), {
-      status: response.status,
-      code: envelope.meta?.error?.code,
-    });
+    const body = await response.json();
+    throw new Error(body.meta?.error?.code ?? "stream_failed");
   }
-  return envelope.data as ProfileImageResponse;
+
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";          // keep the incomplete tail
+
+    for (const line of lines) {
+      if (!line.startsWith("data: ")) continue;
+      const payload = line.slice(6);
+      if (payload === "[DONE]") return;
+      onEvent(JSON.parse(payload));
+    }
+  }
 }
 ```
 
-### 19.3 Rendering the result
+Consuming it:
 
-```tsx
-const src = data.profile_picture_url.startsWith("http")
-  ? data.profile_picture_url
-  : `${process.env.NEXT_PUBLIC_API_BASE_URL}${data.profile_picture_url}`;
+```ts
+let text = "";
+let conversationId: string | null = null;
+
+await streamChat(message, accessToken, (event) => {
+  switch (event.event) {
+    case "decision":                       // search stream only
+      setStatus(`Searching: ${event.decision.reason}`);
+      break;
+    case "sources":                        // search stream only
+      setSources(event.results);
+      break;
+    case "start":
+      conversationId = event.conversation_id;
+      if (event.created) addConversationToSidebar(event);
+      break;
+    case "delta":
+      text += event.content;               // exact concatenation — no trimming
+      setStreamingText(text);
+      break;
+    case "done":
+      finalise({ id: event.message_id, content: text, usage: event.usage });
+      break;
+    case "error":
+      showError(event.code, event.message);
+      break;
+  }
+});
 ```
 
-`profile_picture_url` is relative (`/media/...`) when files are stored locally and absolute when an
-object store is configured — always normalise as above. Add a cache-busting query
-(`?v=${data.uploaded_at}`) so a replaced avatar refreshes.
+### Connection lifecycle and error handling
 
-### 19.4 Upload rules
-
-| Rule | Why |
+| Stage | Behaviour |
 | --- | --- |
-| Never set `Content-Type` manually | The browser must generate the multipart boundary. |
-| Field name is `file` | Any other name produces `422 validation_error` with `field: "body.file"`. |
-| Validate size and type client-side | Better UX, but the server decides — it reads the file's magic bytes and ignores the declared type. |
-| Handle `413` distinctly | It is not a validation error; show "image too large" specifically. |
-| Removing an avatar uses `DELETE /users/me/profile-picture` | Uploading a new one already deletes the old file. |
+| **Before the stream opens** | Auth, validation, rate-limit and duplicate-request failures return an **ordinary JSON error** with a real status code. Check `response.ok`. |
+| **After the stream opens** | The status is already `200`, so a failure arrives as a final **`error` event** instead. Handle both paths. |
+| **Mid-stream failure** | Whatever text arrived is still persisted; the transcript stays coherent. |
+| **Client disconnect** | Aborting the fetch stops generation server-side. The user's message and any partial reply are already saved. |
+| **Completion** | Always terminated by `data: [DONE]`. Treat its absence as an abnormal end. |
+
+> **The user's message and the conversation are persisted before the first token is emitted**, so
+> a client that disconnects mid-stream still leaves a coherent transcript. After any interruption
+> you can safely re-fetch `GET /chat/messages/{conversation_id}` to resynchronise.
+> Pass an `AbortSignal` and wire it to a stop button.
 
 ---
 
-## 20. Error Handling
+## File uploads
 
-Every failure uses the envelope from [§7](#7-error-response-format). Branch on
-`meta.error.code`, never on `message`.
+### Endpoints
 
-### 400 Bad Request
-
-The request is semantically wrong. In practice you will meet exactly two cases: an unknown filter
-field, and a nearby search with no location available.
-
-```json
-{
-  "success": false,
-  "message": "Share your location, or include an address, to search nearby.",
-  "data": null,
-  "meta": { "request_id": "…", "error": { "code": "location_required", "message": "Share your location, or include an address, to search nearby." } }
-}
-```
-
-**Handle:** for `location_required`, request `navigator.geolocation` permission and retry with
-`latitude`/`longitude`; for `bad_request`, fix the query parameters — it is a bug, not a user error.
-
-### 401 Unauthorized
-
-```json
-{
-  "success": false,
-  "message": "Authentication credentials were not supplied.",
-  "data": null,
-  "meta": { "request_id": "d0850599-d456-489a-b61c-82157ad406a3", "error": { "code": "unauthorized", "message": "Authentication credentials were not supplied." } }
-}
-```
-
-**Handle:** if the code is `expired_token`, refresh once and retry the original request. For
-`unauthorized`, `invalid_token`, `revoked_token` or `invalid_credentials`, clear tokens and route to
-sign-in.
-
-### 403 Forbidden
-
-```json
-{
-  "success": false,
-  "message": "This action requires elevated privileges.",
-  "data": null,
-  "meta": { "request_id": "867181a3-9347-4719-b3eb-9a874c04a135", "error": { "code": "forbidden", "message": "This action requires elevated privileges." } }
-}
-```
-
-**Handle:** `forbidden` means the role is insufficient — hide the control rather than showing the
-error. `inactive_user` means the account is suspended — render a dedicated screen; refreshing the
-token will not help.
-
-### 404 Not Found
-
-```json
-{
-  "success": false,
-  "message": "The requested favourite was not found.",
-  "data": null,
-  "meta": { "request_id": "baba6f38-9e44-404a-a0df-4a87e332f283", "error": { "code": "not_found", "message": "The requested favourite was not found." } }
-}
-```
-
-**Handle:** the resource is gone *or* belongs to another account — the API deliberately does not
-distinguish. Remove it from local caches and show an empty state. Never retry.
-
-### 409 Conflict
-
-```json
-{
-  "success": false,
-  "message": "An account with this email address already exists.",
-  "data": null,
-  "meta": { "request_id": "…", "error": { "code": "user_already_exists", "message": "An account with this email address already exists." } }
-}
-```
-
-Two distinct causes:
-
-| Code | Cause | Handle |
-| --- | --- | --- |
-| `user_already_exists` / `conflict` | Email or username taken | Attach the message to the offending form field |
-| `duplicate_request` | An identical request is still in flight | **Do not retry.** Ignore it — the first request is still producing the answer. |
-
-### 422 Unprocessable Content
-
-```json
-{
-  "success": false,
-  "message": "Request validation failed.",
-  "data": null,
-  "meta": {
-    "request_id": "426103d7-0d65-4f46-8fbf-33e737bf1d51",
-    "error": {
-      "code": "validation_error",
-      "message": "Request validation failed.",
-      "details": [
-        { "field": "body.title", "message": "Value error, value must not be blank", "type": "value_error" },
-        { "field": "body.external_id", "message": "Field required", "type": "missing" }
-      ]
-    }
-  }
-}
-```
-
-**Handle:** map `details[].field` onto form fields by stripping the `body.` / `query.` / `path.`
-prefix:
-
-```ts
-export function toFieldErrors(envelope: ErrorEnvelope): Record<string, string> {
-  const details = envelope.meta?.error?.details;
-  if (!Array.isArray(details)) return {};
-  return Object.fromEntries(
-    details.map((d) => [d.field.replace(/^(body|query|path)\./, ""), d.message]),
-  );
-}
-```
-
-`weak_password` uses the same `details` shape with `field: "password"` — render every failure as a
-checklist.
-
-### 429 Too Many Requests
-
-```json
-{
-  "success": false,
-  "message": "You have reached the limit of 20 request(s) per minute. Retry in 27 second(s).",
-  "data": null,
-  "meta": { "request_id": "…", "error": { "code": "too_many_requests", "message": "…", "details": { "limit": 20, "window": "minute" } } }
-}
-```
-
-**Handle:** read `Retry-After` (seconds), disable the action, show a countdown, then re-enable.
-Never retry immediately in a loop — you will exhaust the hourly window too.
-
-### 500 Internal Server Error
-
-```json
-{
-  "success": false,
-  "message": "An unexpected error occurred.",
-  "data": null,
-  "meta": { "request_id": "…", "error": { "code": "internal_error", "message": "An unexpected error occurred." } }
-}
-```
-
-**Handle:** show a generic failure with the `request_id` visible and a "Try again" button. Never
-render the raw message as if it were user guidance. Safe to retry **idempotent** reads once with
-backoff; never auto-retry a `POST /chat` or `POST /search`.
-
-### 502 / 503 / 504 — upstream failures
-
-| Status | Codes | Meaning | Handle |
+| Endpoint | Purpose | Sets profile picture | Raises notification |
 | --- | --- | --- | --- |
-| `502` | `ai_provider_error`, `search_provider_error`, `geocoding_error`, `places_error`, `external_service_error` | Provider returned an error | Offer "Try again"; the rest of the app still works |
-| `503` | `ai_unavailable`, `search_unavailable`, `maps_unavailable`, `service_unavailable` | Feature not configured or dependency down | Disable that feature's UI; check `/health/dependencies` |
-| `504` | `ai_timeout`, `search_timeout`, `geocoding_timeout`, `places_timeout` | Provider too slow | Offer "Try again"; consider suggesting a shorter prompt |
+| `POST /api/v1/upload/avatar` | Profile picture | ✅ | ✅ |
+| `POST /api/v1/upload/attachment` | Chat attachment | — | — |
+| `POST /api/v1/users/me/profile-picture` | Profile picture (legacy) | ✅ | — |
+| `DELETE /api/v1/upload/{key}` | Remove a stored file | — | — |
 
-### A single error normaliser
+All take `multipart/form-data` with a single part named `file`.
 
-```ts
-export interface ApiError extends Error {
-  status: number;
-  code: string;
-  requestId?: string;
-  details?: unknown;
-}
+### Supported formats
 
-export async function toApiError(response: Response): Promise<ApiError> {
-  const envelope = await response.json().catch(() => null);
-  const error = Object.assign(
-    new Error(envelope?.message ?? response.statusText ?? "Request failed"),
-    {
-      status: response.status,
-      code: envelope?.meta?.error?.code ?? "internal_error",
-      requestId: envelope?.meta?.request_id,
-      details: envelope?.meta?.error?.details,
-    },
-  ) as ApiError;
-  return error;
+| Endpoint | Accepted content types |
+| --- | --- |
+| **Avatar** | `image/jpeg`, `image/png`, `image/webp` |
+| **Attachment** | `image/jpeg`, `image/png`, `image/webp`, `image/gif`, `application/pdf`, `text/plain`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document` (.docx) |
+
+An avatar takes the narrower set deliberately: it is re-displayed in a fixed frame, so an
+animated GIF has nothing to offer there.
+
+### Maximum size
+
+**5 MB** by default. Read the live value from `GET /api/v1/app/config` → `max_upload_size_mb` and
+validate client-side before uploading — it saves the round trip.
+
+Oversized files return **`413 file_too_large`**:
+
+```json
+{ "code": "file_too_large", "message": "The file must be at most 5.0 MB.", "details": { "max_size_bytes": 5242880 } }
+```
+
+The limit is enforced **as the file is read**, chunk by chunk, so an oversized upload is refused
+after one chunk rather than after it has all been buffered. Lying about `Content-Length` gains
+nothing.
+
+### Validation — how the format is decided
+
+> **Every file is identified by its bytes, never by what the client claims.** A browser will
+> happily send `Content-Type: image/png` for a shell script, and a filename extension is just as
+> forgeable.
+
+Each upload is matched against a table of magic numbers:
+
+| Format | Leading bytes |
+| --- | --- |
+| PNG | `89 50 4E 47 0D 0A 1A 0A` |
+| JPEG | `FF D8 FF` |
+| WEBP | `RIFF` … `WEBP` at offset 8 |
+| PDF | `%PDF-` |
+| DOCX | `PK 03 04` |
+| **Plain text** | *No magic number.* Accepted if it decodes as UTF-8 **and** contains no NUL byte. |
+
+A mismatch returns **`422 unsupported_file_type`**:
+
+```json
+{
+  "code": "unsupported_file_type",
+  "message": "This file type is not supported here.",
+  "details": {
+    "allowed_types": ["image/jpeg", "image/png", "image/webp"],
+    "detected_type": null
+  }
 }
 ```
+
+`detected_type` is `null` when the bytes matched nothing at all — which is what a mislabelled
+script produces. Surface `allowed_types` in your error message.
+
+### Filenames
+
+**The name you send never reaches the filesystem.** The stored path is generated server-side from
+a UUID. Your filename is sanitised down to its final path segment and echoed back as `filename`
+for display only.
+
+Sending `../../../etc/passwd.png` stores the file at
+`attachments/7631daa352e34b5ca7b7da7b4ba65c16.png` and echoes `passwd.png`. There is no traversal
+to exploit.
+
+### `key` vs `url`
+
+```json
+{
+  "key": "attachments/6f1c9a2e1f4b4a2c9c3d8b7a5e2f1d90.png",
+  "url": "/media/attachments/6f1c9a2e1f4b4a2c9c3d8b7a5e2f1d90.png",
+  "filename": "floor-plan.png",
+  "content_type": "image/png",
+  "size_bytes": 248130
+}
+```
+
+> **Persist the `key`, not the `url`.** A change of storage backend invalidates a URL but not a
+> key. Delete takes a key. `url` is relative to the API host in the current local-storage
+> configuration — resolve it against your base URL.
+
+### Attaching to a chat message
+
+Upload first, then carry the returned metadata in the message's `attachments` array. The
+attachment descriptor shape (`AttachmentMetadata`) is `filename`, `size_bytes`, `mime_type`,
+`url`, `width`, `height`. Nothing is processed server-side — the fields exist so a client can
+render an attachment without fetching it first.
 
 ---
 
-## 21. Best Practices
+## Enumerations
 
-### 21.1 Retry strategy
+Every enum the API accepts or returns. Values are **lower_snake_case** strings.
 
-| Situation | Retry? | How |
-| --- | --- | --- |
-| `GET` returning `500`/`502`/`504` | Yes, up to 2 times | Exponential backoff: 500 ms, 1500 ms, with ±20 % jitter |
-| `429` | Yes, once | Wait exactly `Retry-After` seconds |
-| `401 expired_token` | Yes, once | Refresh, then replay the original request |
-| `POST /chat`, `POST /search`, any streaming call | **No** | The user's message is already persisted; a retry duplicates it. Offer a manual "Regenerate". |
-| `409 duplicate_request` | **No** | The first request is still running |
-| `4xx` other than `401`/`429` | No | The request is wrong; retrying changes nothing |
-| Network error / `AbortError` from a user cancel | No | Not a failure |
+### Accounts
+
+| Enum | Values |
+| --- | --- |
+| `UserRole` | `user`, `support_agent`, `admin` |
+| `Theme` | `light`, `dark`, `system` |
+| `ImageQuality` | `low`, `standard`, `high` |
+
+### Chat & search
+
+| Enum | Values |
+| --- | --- |
+| `MessageRole` | `system`, `user`, `assistant`, `tool` |
+| `SearchType` | `web`, `news`, `technology`, `programming`, `company`, `product`, `medical`, `education`, `travel`, `finance`, `sports`, `science`, `chat`, `map`, `business`, `property`, `hotel`, `restaurant`, `plumber`, `electrician`, `other` |
+| `FavoriteType` | `business`, `place`, `property`, `hotel`, `restaurant`, `conversation`, `search`, `other` |
+
+### Maps
+
+| Enum | Values |
+| --- | --- |
+| `PlaceSortOrder` | `relevance`, `distance`, `rating`, `name` |
+| `PlaceCategory` | `plumber`, `electrician`, `mechanic`, `barber`, `salon`, `restaurant`, `cafe`, `coffee_shop`, `hotel`, `airbnb`, `hospital`, `clinic`, `pharmacy`, `bank`, `atm`, `mosque`, `church`, `school`, `university`, `shopping_mall`, `supermarket`, `property_agency`, `rental_home`, `apartment`, `gym`, `coworking_space`, `petrol_station`, `taxi_service`, `bus_stop`, `train_station`, `airport`, `police_station`, `government_office`, `post_office` |
+
+### Real estate
+
+| Enum | Values |
+| --- | --- |
+| `PropertyType` | `apartment`, `house`, `villa`, `plot`, `office`, `shop`, `warehouse` |
+| `ListingType` | `sale`, `rent` |
+| `PropertyStatus` | `available`, `reserved`, `sold`, `rented`, `off_market` |
+| `FurnishingStatus` | `unfurnished`, `semi_furnished`, `furnished` |
+| `VisitStatus` | `scheduled`, `confirmed`, `rescheduled`, `completed`, `cancelled`, `no_show` |
+
+### Support
+
+| Enum | Values |
+| --- | --- |
+| `TicketCategory` | `booking_issue`, `payment_issue`, `property_issue`, `refund`, `complaint`, `technical_issue`, `other` |
+| `TicketPriority` | `low`, `normal`, `high`, `urgent` |
+| `TicketStatus` | `open`, `pending`, `resolved`, `closed` |
+| `ComplaintType` | `wrong_information`, `agent_behaviour`, `late_response`, `payment_issue`, `booking_issue`, `property_condition`, `other` |
+| `ComplaintStatus` | `submitted`, `under_review`, `resolved`, `dismissed` |
+| `RefundStatus` | `pending`, `approved`, `rejected`, `processing`, `completed` |
+
+### Notifications & activity
+
+| Enum | Values |
+| --- | --- |
+| `NotificationCategory` | `chat`, `search`, `property`, `support`, `account`, `system`, `image` |
+| `NotificationPriority` | `low`, `normal`, `high`, `critical` |
+| `NotificationType` | `chat_completed`, `chat_failed`, `search_completed`, `property_visit_scheduled`, `visit_cancelled`, `support_ticket_created`, `complaint_created`, `refund_requested`, `refund_approved`, `refund_rejected`, `account_updated`, `password_changed`, `avatar_updated`, `theme_changed`, `accent_changed`, `image_generated`, `system_announcement`, `ai_error`, `web_search_error`, `nearby_search_error` |
+| `ActivityType` | `user_registered`, `login`, `logout`, `chat_started`, `message_sent`, `image_generated`, `property_search`, `nearby_search`, `web_search`, `visit_scheduled`, `support_ticket`, `complaint`, `refund`, `profile_updated`, `avatar_changed`, `password_changed`, `theme_changed`, `accent_changed`, `onboarding_completed`, `account_deleted` |
+
+### Images
+
+| Enum | Values |
+| --- | --- |
+| `ImageProvider` | `pollinations`, `openai`, `flux`, `stable_diffusion`, `comfyui` |
+| `ImageStatus` | `pending`, `processing`, `completed`, `failed` |
+
+> Only `pollinations` is configured. Read the live list from
+> `GET /api/v1/images/statistics` → `providers_available`.
+
+### Health
+
+| Enum | Values |
+| --- | --- |
+| `HealthStatus` | `healthy`, `degraded`, `unhealthy` |
+| `SortOrder` | `asc`, `desc` |
+
+---
+
+## Frontend integration guide
+
+### 1 · Boot
 
 ```ts
-async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
-  let lastError: unknown;
-  for (let i = 0; i < attempts; i++) {
-    try {
-      return await fn();
-    } catch (error) {
-      const err = error as ApiError;
-      const retryable = err.status >= 500 || err.status === 429;
-      if (!retryable || i === attempts - 1) throw error;
-      const base = err.status === 429 ? (err as never as { retryAfter: number }).retryAfter * 1000 : 500 * 3 ** i;
-      await new Promise((r) => setTimeout(r, base * (0.8 + Math.random() * 0.4)));
-      lastError = error;
-    }
-  }
-  throw lastError;
-}
+// Once, before rendering. Cache it.
+const { data: config } = await api.get("/app/config");
+// → api_prefix, max_upload_size_mb, supported_themes,
+//   supported_accent_colors, supported_languages, features, radius bounds
 ```
 
-### 21.2 Token refresh flow
+Build every picker, validator and feature toggle from this. `features.ai_chat === false` means
+no provider key is configured — hide the chat entry point rather than letting it 503.
 
-```
-request → 401 expired_token
-        → is a refresh already running?
-            yes → await it
-            no  → POST /auth/refresh (single in-flight promise)
-        → store the NEW pair (both tokens rotate)
-        → replay the original request once
-        → still 401? clear tokens, route to /login
-```
+### 2 · Login and token storage
 
 ```ts
-let refreshing: Promise<TokenResponse> | null = null;
+const { data } = await api.post("/auth/login", { email, password });
+// data.access_token, data.refresh_token, data.expires_in, data.user
 
-async function refreshTokens(): Promise<TokenResponse> {
-  // One in-flight refresh only. Refresh tokens are single-use: two concurrent
-  // refreshes would revoke each other and sign the user out.
+saveTokens({
+  access: data.access_token,
+  refresh: data.refresh_token,
+  // Compute absolute expiry ONCE at receipt.
+  expiresAt: Date.now() + data.expires_in * 1000,
+});
+```
+
+**Where to store tokens**
+
+| Option | Trade-off |
+| --- | --- |
+| In-memory | Safest against XSS; lost on reload |
+| `localStorage` | Survives reload; readable by any injected script |
+| `httpOnly` cookie via a BFF | Best, but needs a server component |
+
+The backend is agnostic. If you use `localStorage`, keep a strict CSP — an access token lives 30
+minutes but a **refresh token lives 30 days**.
+
+### 3 · The refresh loop
+
+```ts
+let refreshing: Promise<string> | null = null;
+
+async function getAccessToken(): Promise<string> {
+  const t = loadTokens();
+  if (Date.now() < t.expiresAt - 30_000) return t.access;   // 30 s safety margin
+
+  // Serialise: concurrent refreshes would rotate each other out.
   refreshing ??= (async () => {
     try {
-      const res = await fetch(`${BASE}/api/v1/auth/refresh`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refresh_token: tokenStore.refreshToken }),
+      const { data } = await api.post("/auth/refresh", { refresh_token: t.refresh });
+      saveTokens({
+        access: data.access_token,
+        refresh: data.refresh_token,                        // BOTH are new
+        expiresAt: Date.now() + data.expires_in * 1000,
       });
-      if (!res.ok) throw await toApiError(res);
-      const { data } = await res.json();
-      tokenStore.set(data);            // persist BOTH tokens
-      return data as TokenResponse;
+      return data.access_token;
     } finally {
       refreshing = null;
     }
   })();
+
   return refreshing;
 }
 ```
 
-Refresh **proactively**: schedule a refresh at `expires_in - 60` seconds so the user never sees a
-401 at all.
+> **Rotation means one refresh at a time.** If two tabs refresh with the same token, one wins and
+> the other gets `401 revoked_token`. Serialise with a shared promise, and across tabs with a
+> `BroadcastChannel` or a `localStorage` lock.
+> On `revoked_token`, **do not retry** — clear tokens and route to sign-in.
 
-### 21.3 Token storage
-
-| Option | Verdict |
-| --- | --- |
-| In-memory (React state / module variable) | Safest for the access token; lost on reload |
-| `localStorage` | Simple; readable by any XSS. Acceptable for this API, which sets strict security headers, but understand the trade-off |
-| `sessionStorage` | Same exposure, cleared per tab |
-| Same-site cookie set by a Next.js Route Handler | Best for the refresh token: mark it `httpOnly`, `secure`, `sameSite=lax` and keep the access token in memory |
-
-The backend does not set cookies; if you want cookie storage, your Next.js server layer must do it.
-
-### 21.4 Caching recommendations
-
-| Data | Cache for | Invalidate on |
-| --- | --- | --- |
-| `GET /users/me`, `/users/me/account` | Session | Profile update, avatar change |
-| `GET /health/dependencies` | 5 min | Manual refresh |
-| `GET /dashboard` | 60 s | Any chat/search/favourite mutation |
-| `GET /chat/conversations` | 30 s | Send, rename, pin, archive, delete |
-| `GET /favorites`, `/favorites/categories` | 60 s | Any favourite mutation |
-| `GET /search/history`, `/location/history` | 60 s | New search, history delete |
-| Chat/search answers | **Never cache client-side** | — |
-
-The server already caches provider responses in Redis; `cached: true` in a response tells you no
-upstream call was made. With TanStack Query, key by the full query string
-(`["favorites", { q, type, page, page_size, sort_by, sort_order }]`) so filter changes refetch.
-
-### 21.5 Loading states
-
-| Endpoint class | Expected latency | UI |
-| --- | --- | --- |
-| Reads (`/users/me`, `/favorites`, history) | 50–300 ms | Skeleton rows |
-| `/dashboard` | 100–500 ms | Skeleton cards |
-| `POST /chat` (buffered) | 1–5 s | Spinner + disabled composer |
-| `POST /chat/stream` | First token < 1 s | Stream into a bubble; caret while waiting |
-| `POST /search` | 2–8 s | "Searching the web…" then "Writing the answer…" |
-| `/location/nearby` | 1–4 s | Map skeleton |
-| `/location/geocode` | 200 ms–2 s | Inline spinner in the input |
-
-Prefer streaming for chat and search: perceived latency drops to the time-to-first-token.
-
-### 21.6 Optimistic updates
-
-Safe to apply optimistically (they are idempotent and return the updated resource):
-
-- Pin / unpin — flip `is_pinned`, reconcile from the response
-- Archive / restore — move the thread between lists
-- Rename — swap the title
-- Add / remove favourite — toggle the star (`POST /favorites` is idempotent by design)
-
-Never optimistic: sending a chat message (the reply is generated, not predictable), account closure,
-bulk deletes. On failure, roll back and surface `meta.error.message`.
+### 4 · Protected requests
 
 ```ts
-// Optimistic pin with rollback.
-const previous = queryClient.getQueryData(["conversations"]);
-queryClient.setQueryData(["conversations"], togglePinned(id));
-try {
-  await api.put(`/chat/conversations/${id}/pin`, { pinned: true });
-} catch (error) {
-  queryClient.setQueryData(["conversations"], previous);
-  showToast((error as ApiError).message);
-}
-```
+api.interceptors.request.use(async (cfg) => {
+  cfg.headers.Authorization = `Bearer ${await getAccessToken()}`;
+  return cfg;
+});
 
-### 21.7 Timeout handling
+api.interceptors.response.use(
+  (res) => res.data.data,                     // unwrap the envelope
+  async (err) => {
+    const code = err.response?.data?.meta?.error?.code;
 
-```ts
-export function withTimeout(ms: number, signal?: AbortSignal): AbortSignal {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ms);
-  signal?.addEventListener("abort", () => controller.abort(), { once: true });
-  controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
-  return controller.signal;
-}
-```
-
-Suggested client timeouts (server-side upstream timeouts are longer, so be generous):
-
-| Call | Timeout |
-| --- | --- |
-| Reads, auth | 10 s |
-| `/location/geocode`, `/location/search` | 20 s |
-| `/location/nearby` | 30 s |
-| `POST /chat`, `POST /search` | 60 s |
-| Streaming endpoints | **No overall timeout** — instead, fail if no `delta` arrives for 30 s |
-
-### 21.8 Offline handling
-
-- Listen to `navigator.onLine` plus `online`/`offline` events; queue nothing that is not idempotent.
-- A failed `fetch` with no `Response` is a network error, not an API error — show "You appear to be
-  offline" rather than a server message.
-- Cache the last `GET /dashboard`, conversation list and favourites so the shell renders offline.
-- On reconnect, refetch the lists; **never** replay a queued `POST /chat` automatically — the user
-  may no longer want it.
-- Poll `GET /api/v1/health/live` (public, unlimited, dependency-free) to confirm the API is
-  reachable before retrying anything.
-
----
-
-## 22. Frontend Integration Checklist
-
-### 22.1 Authentication flow
-
-```
-┌── unauthenticated ──────────────────────────────────────────────┐
-│  /register → POST /auth/register → tokens + user  ─┐            │
-│  /login    → POST /auth/login    → tokens + user  ─┤            │
-└───────────────────────────────────────────────────┼────────────┘
-                                                    ▼
-                                            store both tokens
-                                                    │
-                        ┌───────────────────────────┴──────────────┐
-                        ▼                                          ▼
-             GET /users/me (hydrate)                  schedule refresh at
-             GET /health/dependencies                 expires_in − 60 s
-             (decide which features to show)
-                        │
-                        ▼
-              any 401 expired_token → POST /auth/refresh → replay once
-                        │
-                        ▼
-              POST /auth/logout (send refresh_token) → clear store → /login
-```
-
-- [ ] Registration form validates the password against the four-class policy before submitting
-- [ ] Login accepts email **or** username in one field
-- [ ] Both tokens are persisted; `expires_in` drives a proactive refresh
-- [ ] A single in-flight refresh promise prevents concurrent rotation
-- [ ] `403 inactive_user` renders a suspended-account screen, not the login page
-- [ ] Logout always clears local state, even if the request fails
-
-### 22.2 App startup sequence
-
-1. Read `NEXT_PUBLIC_API_BASE_URL`; construct the API client.
-2. Rehydrate tokens from storage.
-3. If a token exists → `GET /api/v1/users/me`. On `401`, refresh once; on failure, clear and treat
-   as signed out.
-4. `GET /api/v1/health/dependencies` → decide which features to render:
-   - `groq.configured === false` → hide chat and AI search
-   - `tavily.configured === false` → hide web search
-   - `nominatim`/`overpass` unhealthy → hide maps
-5. `GET /api/v1/dashboard` for the home screen (authenticated only).
-6. Render.
-
-Steps 3–5 can run in parallel; only step 4 gates feature flags.
-
-### 22.3 Initialising the API client
-
-```ts
-// lib/api/client.ts
-const BASE = process.env.NEXT_PUBLIC_API_BASE_URL!;
-const PREFIX = process.env.NEXT_PUBLIC_API_PREFIX ?? "/api/v1";
-
-export interface ApiResponse<T> {
-  success: boolean;
-  message: string;
-  data: T | null;
-  meta: Record<string, unknown> & { request_id: string; pagination?: PageMeta };
-}
-
-async function request<T>(
-  path: string,
-  init: RequestInit & { retryOn401?: boolean } = {},
-): Promise<ApiResponse<T>> {
-  const { retryOn401 = true, ...rest } = init;
-
-  const response = await fetch(`${BASE}${PREFIX}${path}`, {
-    ...rest,
-    headers: {
-      "Content-Type": "application/json",
-      ...(tokenStore.accessToken ? { Authorization: `Bearer ${tokenStore.accessToken}` } : {}),
-      ...rest.headers,
-    },
-  });
-
-  if (response.status === 401 && retryOn401 && tokenStore.refreshToken) {
-    const envelope = await response.clone().json().catch(() => null);
-    if (envelope?.meta?.error?.code === "expired_token") {
-      await refreshTokens();
-      return request<T>(path, { ...init, retryOn401: false });
+    if (code === "expired_token") return api.request(err.config);   // getAccessToken refreshes
+    if (code === "revoked_token" || code === "invalid_token") { signOut(); }
+    if (code === "inactive_user") { showDeactivatedScreen(); }
+    if (err.response?.status === 429) {
+      const wait = Number(err.response.headers["retry-after"] ?? 5);
+      await sleep(wait * 1000);
+      return api.request(err.config);
     }
-  }
-
-  if (!response.ok) throw await toApiError(response);
-  return (await response.json()) as ApiResponse<T>;
-}
-
-export const api = {
-  get:   <T>(p: string) => request<T>(p),
-  post:  <T>(p: string, body?: unknown) => request<T>(p, { method: "POST", body: JSON.stringify(body ?? {}) }),
-  patch: <T>(p: string, body: unknown) => request<T>(p, { method: "PATCH", body: JSON.stringify(body) }),
-  put:   <T>(p: string, body: unknown) => request<T>(p, { method: "PUT", body: JSON.stringify(body) }),
-  del:   <T>(p: string, body?: unknown) => request<T>(p, { method: "DELETE", ...(body ? { body: JSON.stringify(body) } : {}) }),
-};
-```
-
-Note `del` accepts a body — `DELETE /users/me` requires one.
-
-### 22.4 Calling protected endpoints
-
-```ts
-const { data: profile } = await api.get<UserResponse>("/users/me");
-const { data: dashboard } = await api.get<DashboardSummary>("/dashboard");
-const { data: favourites, meta } = await api.get<FavoriteResponse[]>(
-  `/favorites?${new URLSearchParams({ page: "1", page_size: "20", type: "business" })}`,
+    throw new ApiError(code, err.response?.data?.message);
+  },
 );
-console.log(meta.pagination?.total_items);
 ```
 
-### 22.5 How pagination works
+### 5 · Chat flow
+
+```
+new message
+  ├─ no conversation_id → POST /chat (or /chat/stream) → response.created === true
+  │                                                    → insert thread into sidebar
+  └─ has conversation_id → same call with the id
+
+render      → GET /chat/messages/{id}   (oldest first)
+sidebar     → GET /chat/conversations   (pinned first, then activity)
+regenerate  → POST /chat/messages/{id}/regenerate   { temperature: 1.2 }
+edit        → PATCH /chat/messages/{message_id}     { content }
+search      → GET /chat/search?q=…
+```
+
+Disable the send button while a request is in flight — a double-tap earns `409 duplicate_request`.
+
+**Rendering revisions.** Skip messages carrying `superseded_by_id` to show only the current
+thread; keep them if you offer "show other attempts". `edited: true` means `previous_versions`
+holds what the message used to say.
+
+### 6 · Streaming flow
+
+See [Streaming (SSE)](#streaming-sse) for the full client. In summary: `fetch` + a streaming
+reader (never `EventSource`), check `response.ok` for pre-stream failures, handle a terminal
+`error` event for mid-stream ones, concatenate `delta.content` **without trimming**, and stop at
+`[DONE]`.
+
+### 7 · Search flow
 
 ```ts
-export function usePaginated<T>(path: string, params: Record<string, string | number | boolean | undefined>) {
-  const query = new URLSearchParams(
-    Object.entries(params)
-      .filter(([, v]) => v !== undefined && v !== "")
-      .map(([k, v]) => [k, String(v)]),
-  );
-  return useQuery({
-    queryKey: [path, params],
-    queryFn: async () => {
-      const res = await api.get<T[]>(`${path}?${query}`);
-      return { items: res.data ?? [], pagination: res.meta.pagination! };
-    },
-    placeholderData: (prev) => prev,   // keeps the table steady between pages
-  });
+const result = await api.post("/search", { message, latitude, longitude });
+
+if (result.location_required) {
+  const pos = await requestGeolocation();          // ask the browser
+  return api.post("/search", { message, latitude: pos.lat, longitude: pos.lng });
 }
+
+render(result.answer, result.results, result.decision.reason);
 ```
 
-Drive "Next" from `pagination.has_next`, not from comparing lengths.
+Never ask the user to choose between "chat" and "search" — `decision` tells you what happened
+after the fact, and `decision.reason` is worth surfacing.
 
-### 22.6 How searching works
+### 8 · Property search flow
 
-- **List search** (favourites, conversations, history, admin users) → `?q=` on the list endpoint.
-- **AI search** → `POST /search` (or `/search/stream`) with a natural-language `message`.
-  - `decision.needs_search` tells you whether the web was used.
-  - `results` are the sources; render as citation chips linking to `url`.
-  - `cached: true` means it was answered from cache.
-  - `location_required: true` means ask for coordinates and retry.
+```
+GET  /properties/facets            → build the filter UI from real values
+GET  /properties?city=…&…          → simple filters, shareable URL
+POST /properties/search            → complex filter sets
+POST /properties/recommend         → natural language or structured preferences
+GET  /properties/{id}              → detail page
+POST /visits                       → book a viewing
+```
 
-### 22.7 How location search works
+Parse `price` with a **decimal library**. Handle `bedrooms: null` on plots and commercial units.
+Render `reasons[]` on recommendations — they explain the ranking.
+
+### 9 · Notifications flow
 
 ```ts
-// 1. Get coordinates from the browser (with the user's consent).
-const position = await new Promise<GeolocationPosition>((resolve, reject) =>
-  navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 10_000 }),
-);
+// Poll the badge at a relaxed interval, and on window focus.
+const { unread, by_category } = await api.get("/notifications/unread-count");
 
-// 2. Search nearby.
-const { data } = await api.post<NearbyResponse>("/location/nearby", {
-  category: "plumber",
-  latitude: position.coords.latitude,
-  longitude: position.coords.longitude,
-  radius_meters: 3000,
-  sort_by: "distance",
-  save_location: true,     // remember it for the assistant
-});
+// The feed, paginated.
+const items = await api.get("/notifications", { params: { page: 1, unread: true } });
 
-// 3. Fall back to an address when permission is denied.
-const byAddress = await api.post<NearbyResponse>("/location/nearby", {
-  category: "plumber",
-  address: "Saddar, Karachi",
-});
+// Optimistically mark read, then confirm.
+await api.patch(`/notifications/${id}/read`);
 ```
 
-With `save_location: true` the coordinates are remembered, so later requests — and the assistant —
-can omit them. Clear them from a privacy setting with `DELETE /location/me`.
+Notifications are written by **background tasks**, so one may land a moment after the request
+that caused it returns. Refresh the count shortly after an action that should produce one.
 
-### 22.8 How AI chat works
-
-1. User types → `POST /chat/stream` with `message` (and `conversation_id` when continuing).
-2. `start` gives you `conversation_id`, `title` and `created`. If `created`, insert the thread into
-   the sidebar.
-3. `delta` fragments append into the assistant bubble.
-4. `done` gives the persisted `message_id` and `usage` — reconcile the optimistic bubble with the
-   real id.
-5. Refresh the conversation list (or patch it locally) so `last_message_at` and `message_count` stay
-   accurate.
-6. Sidebar actions map to `PATCH` (rename), `PUT …/pin`, `POST …/archive`, `POST …/restore`,
-   `DELETE`.
-
-### 22.9 Recommended folder structure
-
-```
-src/
-├── lib/
-│   └── api/
-│       ├── client.ts          # fetch wrapper, envelope unwrapping, 401 retry
-│       ├── errors.ts          # ApiError, toApiError, toFieldErrors
-│       ├── tokens.ts          # token store + refreshTokens()
-│       ├── stream.ts          # readSSE()
-│       ├── types.ts           # every interface from §23
-│       └── endpoints/
-│           ├── auth.ts        # register, login, refresh, logout, me, passwords
-│           ├── users.ts       # profile, account, avatar, deactivate, close
-│           ├── chat.ts        # send, stream, conversations, pin/archive/restore
-│           ├── search.ts      # answer, stream, history, statistics
-│           ├── location.ts    # geocode, reverse, place search, nearby, history
-│           ├── favorites.ts   # add, list, get, update, remove, categories
-│           ├── dashboard.ts   # summary
-│           ├── admin.ts       # users, statistics
-│           └── system.ts      # health, version, dependencies, metrics, cache
-├── hooks/
-│   ├── useAuth.ts
-│   ├── usePaginated.ts
-│   ├── useChatStream.ts
-│   └── useSearchStream.ts
-└── app/                       # Next.js routes
-```
-
-One module per tag, one exported function per endpoint, all types imported from `types.ts`. Nothing
-outside `lib/api` should call `fetch` directly.
-
-### 22.10 Final checklist
-
-- [ ] Every request goes through the shared client; no bare `fetch` in components
-- [ ] Every response is unwrapped from `{ success, message, data, meta }`
-- [ ] `meta.request_id` is attached to error reports
-- [ ] All list views read `meta.pagination`, never assume page size
-- [ ] `sort_by` values come from [§12](#12-sorting); unknown values are silently ignored
-- [ ] Filter parameter names match [§11](#11-filtering) exactly — a typo returns `400`
-- [ ] Streaming uses `fetch` + `ReadableStream`, never `EventSource`
-- [ ] Send buttons are disabled while a request is in flight (avoids `409 duplicate_request`)
-- [ ] `429` honours `Retry-After`
-- [ ] Avatar upload uses `FormData` with the field name `file` and no manual `Content-Type`
-- [ ] Admin UI is gated on `is_superuser`, not on probing `/admin/*`
-- [ ] Feature flags come from `GET /health/dependencies`
-- [ ] `DELETE /users/me` sends `{ password, confirm: true }`
-- [ ] Favourite payloads use `type` and `metadata` (not `favorite_type` / `item_metadata`)
-- [ ] Pin request body uses `pinned` (the response field is `is_pinned`)
-
----
-
-## 23. TypeScript Interfaces
-
-Drop this into `lib/api/types.ts`. Every interface mirrors the backend's OpenAPI schema exactly;
-`| null` means the field can be `null`, `?` means it may be omitted from a request.
+### 10 · File upload flow
 
 ```ts
-/* =========================================================================
- * Queryly API — TypeScript definitions
- * Generated from OpenAPI 3.1 (Queryly 1.0.0, API v1)
- * ========================================================================= */
-
-/* ---------- Primitives ---------- */
-
-export type UUID = string;        // "fecc2c80-888d-4cc7-81a7-0757f6b1d7b3"
-export type ISODateTime = string; // "2026-08-03T22:35:19.206952Z"
-
-/* ---------- Envelope ---------- */
-
-export interface APIResponse<T> {
-  success: boolean;
-  message: string;
-  data: T | null;
-  meta: ResponseMeta;
-}
-
-export interface ResponseMeta {
-  request_id: string;
-  pagination?: PageMeta;
-  [key: string]: unknown;
-}
-
-export interface ErrorResponse {
-  success: false;
-  message: string;
-  data: null;
-  meta: ErrorMeta;
-}
-
-export interface ErrorMeta {
-  request_id: string;
-  error: ErrorInfo;
-  [key: string]: unknown;
-}
-
-export interface ErrorInfo {
-  code: ErrorCode;
-  message: string;
-  details?: ErrorDetail[] | Record<string, unknown> | null;
-}
-
-export interface ErrorDetail {
-  field: string;   // "body.title", "query.page", "path.user_id"
-  message: string;
-  type: string;    // "missing", "value_error", "weak_password", …
-}
-
-/* FastAPI's raw validation error shape, exposed on some 422 responses. */
-export interface HTTPValidationError {
-  detail: ValidationError[];
-}
-
-export interface ValidationError {
-  loc: (string | number)[];
-  msg: string;
-  type: string;
-  input?: unknown;
-  ctx?: Record<string, unknown>;
-}
-
-/* ---------- Pagination ---------- */
-
-export type SortOrder = "asc" | "desc";
-
-export interface PaginationParams {
-  page?: number;        // ≥ 1, default 1
-  page_size?: number;   // 1–100, default 20
-  sort_by?: string;
-  sort_order?: SortOrder;
-}
-
-export interface PageMeta {
-  page: number;
-  page_size: number;
-  total_items: number;
-  total_pages: number;
-  has_next: boolean;
-  has_previous: boolean;
-}
-
-export interface Page<T> {
-  items: T[];
-  pagination: PageMeta;
-}
-
-/* ---------- Enumerations ---------- */
-
-export type ErrorCode =
-  | "bad_request" | "validation_error" | "unauthorized" | "forbidden" | "not_found"
-  | "conflict" | "rate_limited" | "unprocessable_entity" | "internal_error"
-  | "service_unavailable" | "database_error" | "cache_error" | "external_service_error"
-  | "invalid_credentials" | "user_already_exists" | "user_not_found" | "weak_password"
-  | "invalid_token" | "expired_token" | "revoked_token" | "inactive_user"
-  | "invalid_image" | "file_too_large"
-  | "search_provider_error" | "search_timeout" | "search_rate_limited"
-  | "search_unavailable" | "no_search_results"
-  | "geocoding_error" | "geocoding_timeout" | "geocoding_rate_limited"
-  | "places_error" | "places_timeout" | "location_required" | "location_not_found"
-  | "no_places_found" | "maps_unavailable"
-  | "conversation_not_found" | "ai_provider_error" | "ai_timeout" | "ai_rate_limited"
-  | "ai_unavailable"
-  | "too_many_requests" | "duplicate_request" | "maintenance_failed";
-
-export type HealthStatus = "healthy" | "degraded" | "unhealthy";
-
-export type MessageRole = "system" | "user" | "assistant" | "tool";
-
-export type FavoriteType =
-  | "business" | "place" | "property" | "hotel" | "restaurant"
-  | "conversation" | "search" | "other";
-
-export type SearchType =
-  | "web" | "news" | "technology" | "programming" | "company" | "product"
-  | "medical" | "education" | "travel" | "finance" | "sports" | "science"
-  | "chat" | "map" | "business" | "property" | "hotel" | "restaurant"
-  | "plumber" | "electrician" | "other";
-
-export type PlaceCategory =
-  | "plumber" | "electrician" | "mechanic" | "barber" | "salon"
-  | "restaurant" | "cafe" | "coffee_shop" | "hotel" | "airbnb"
-  | "hospital" | "clinic" | "pharmacy" | "bank" | "atm"
-  | "mosque" | "church" | "school" | "university"
-  | "shopping_mall" | "supermarket" | "property_agency" | "rental_home"
-  | "apartment" | "gym" | "coworking_space" | "petrol_station"
-  | "taxi_service" | "bus_stop" | "train_station" | "airport"
-  | "police_station" | "government_office" | "post_office";
-
-export type PlaceSortOrder = "relevance" | "distance" | "rating" | "name";
-
-export type MaintenanceTask =
-  | "conversations" | "expired_cache" | "search_history" | "logs" | "temporary_files";
-
-export type DecidedBy = "rule" | "model" | "override";
-
-/* =========================================================================
- * Authentication
- * ========================================================================= */
-
-export interface RegisterRequest {
-  email: string;          // valid address, ≤ 320
-  username: string;       // 3–50, ^[a-zA-Z0-9][a-zA-Z0-9._-]*$
-  password: string;       // 8–128, upper + lower + digit + special
-  full_name?: string | null;   // 1–120
-}
-
-export interface LoginRequest {
-  email: string;          // 3–320; email address OR username
-  password: string;       // 1–1024
-}
-
-export interface RefreshTokenRequest {
-  refresh_token: string;  // min length 1
-}
-
-export interface LogoutRequest {
-  refresh_token?: string | null;
-}
-
-export interface ChangePasswordRequest {
-  current_password: string;  // 1–1024
-  new_password: string;      // 8–128, same policy as registration
-}
-
-export interface ForgotPasswordRequest {
-  email: string;             // valid address, ≤ 320
-}
-
-export interface ResetPasswordRequest {
-  token: string;             // min length 1
-  new_password: string;      // 8–128
-}
-
-export interface TokenResponse {
-  access_token: string;
-  refresh_token: string;
-  token_type: string;        // "bearer"
-  expires_in: number;        // seconds, e.g. 1800
-  refresh_expires_in: number;// seconds, e.g. 2592000
-}
-
-export interface AuthenticatedResponse extends TokenResponse {
-  user: CurrentUserResponse;
-}
-
-export interface PasswordResetIssued {
-  email_sent: boolean;
-  expires_in: number;
-  reset_token: string | null;   // non-production only
-}
-
-export interface OperationResult {
-  detail: string;
-}
-
-/* =========================================================================
- * Users
- * ========================================================================= */
-
-export interface CurrentUserResponse {
-  id: UUID;
-  email: string;
-  username: string;
-  full_name: string | null;
-  is_active: boolean;
-  is_verified: boolean;
-  is_superuser: boolean;
-  last_login: ISODateTime | null;
-  created_at: ISODateTime;
-  updated_at: ISODateTime;
-}
-
-export interface UserResponse {
-  id: UUID;
-  created_at: ISODateTime;
-  updated_at: ISODateTime;
-  email: string;
-  username: string;
-  full_name: string | null;
-  first_name: string | null;
-  last_name: string | null;
-  display_name: string;
-  bio: string | null;
-  profile_picture_url: string | null;
-  country: string | null;
-  city: string | null;
-  timezone: string;          // default "UTC"
-  language: string;          // default "en"
-  is_active: boolean;
-  is_verified: boolean;
-  is_superuser: boolean;
-  last_login: ISODateTime | null;
-  deleted_at: ISODateTime | null;
-}
-
-export interface PublicUserResponse {
-  username: string;
-  display_name: string;
-  bio: string | null;
-  profile_picture_url: string | null;
-  country: string | null;
-  city: string | null;
-  member_since: ISODateTime;
-}
-
-export interface AccountInfoResponse {
-  id: UUID;
-  email: string;
-  username: string;
-  is_active: boolean;
-  is_verified: boolean;
-  is_superuser: boolean;
-  is_deleted: boolean;
-  timezone: string;
-  language: string;
-  has_profile_picture: boolean;
-  last_login: ISODateTime | null;
-  created_at: ISODateTime;
-  updated_at: ISODateTime;
-  deleted_at: ISODateTime | null;
-}
-
-export interface UpdateUserRequest {
-  first_name?: string | null;   // 1–60
-  last_name?: string | null;    // 1–60
-  bio?: string | null;          // ≤ 500
-  country?: string | null;      // ISO 3166-1 alpha-2
-  city?: string | null;         // 1–100
-  timezone?: string | null;     // IANA name, 1–64
-  language?: string | null;     // ≤ 10
-  username?: string | null;     // 3–50, must be unused
-  email?: string | null;        // valid address, must be unused
-}
-
-export interface DeleteAccountRequest {
-  password: string;             // 8–128
-  confirm: boolean;             // must be true
-  reason?: string | null;       // ≤ 500
-}
-
-export interface ProfileImageResponse {
-  profile_picture_url: string;
-  content_type: string;         // "image/jpeg" | "image/png" | "image/webp"
-  size_bytes: number;
-  uploaded_at: ISODateTime;
-}
-
-export interface UserStatistics {
-  total: number;
-  active: number;
-  inactive: number;
-  verified: number;
-  deleted: number;
-  superusers: number;
-}
-
-/* =========================================================================
- * AI Chat
- * ========================================================================= */
-
-export interface ChatRequest {
-  message: string;                 // min length 1
-  conversation_id?: UUID | null;
-  model?: string | null;           // ≤ 100
-  temperature?: number | null;     // 0.0–2.0
-  max_tokens?: number | null;      // > 0, ≤ 32768
-  title?: string | null;           // 1–255, only used when creating
-}
-
-export interface TokenUsageResponse {
-  prompt_tokens: number;
-  completion_tokens: number;
-  total_tokens: number;
-  estimated: boolean;
-}
-
-export interface MessageResponse {
-  id: UUID;
-  created_at: ISODateTime;
-  updated_at: ISODateTime;
-  conversation_id: UUID;
-  role: MessageRole;
-  content: string;
-  token_count: number;
-}
-
-export interface ChatResponse {
-  conversation_id: UUID;
-  title: string;
-  message: MessageResponse;        // the assistant reply
-  user_message: MessageResponse;   // the persisted user message
-  model: string;
-  usage: TokenUsageResponse;
-  finish_reason: string | null;
-  latency_ms: number;
-  created: boolean;                // true when a new conversation was started
-}
-
-export interface ConversationResponse {
-  id: UUID;
-  created_at: ISODateTime;
-  updated_at: ISODateTime;
-  user_id: UUID;
-  title: string;
-  model: string | null;
-  message_count: number;
-  usage: TokenUsageResponse;
-  last_message_at: ISODateTime | null;
-  is_pinned: boolean;
-  is_archived: boolean;
-  archived_at: ISODateTime | null;
-}
-
-export interface ConversationDetailResponse extends ConversationResponse {
-  messages: MessageResponse[];     // chronological
-}
-
-export interface RenameConversationRequest {
-  title: string;                   // 1–255
-}
-
-export interface ConversationStateRequest {
-  pinned: boolean;                 // NOTE: request field is `pinned`
-}
-
-export interface ConversationStats {
-  conversations: number;
-  messages: number;
-  total_tokens: number;
-  by_role: Partial<Record<MessageRole, number>>;
-  archived: number;
-  pinned: number;
-}
-
-export interface DeletionResult {
-  deleted: number;
-}
-
-/* ---------- Chat stream events ---------- */
-
-export interface StreamStartEvent {
-  event: "start";
-  conversation_id: UUID;
-  title: string;
-  model: string;
-  created: boolean;
-  user_message_id: UUID;
-}
-
-export interface StreamDeltaEvent {
-  event: "delta";
-  content: string;                 // append verbatim
-}
-
-export interface StreamDoneEvent {
-  event: "done";
-  conversation_id: UUID;
-  message_id: UUID;
-  model: string;
-  usage: TokenUsageResponse;
-  finish_reason: string | null;
-  latency_ms: number;
-}
-
-export interface StreamErrorEvent {
-  event: "error";
-  code: ErrorCode;
-  message: string;
-}
-
-export type ChatStreamEvent =
-  | StreamStartEvent | StreamDeltaEvent | StreamDoneEvent | StreamErrorEvent;
-
-/* =========================================================================
- * Web Search
- * ========================================================================= */
-
-export interface SearchRequest {
-  message: string;                 // 1–500
-  conversation_id?: UUID | null;
-  force_search?: boolean;          // default false
-  search_enabled?: boolean;        // default true
-  places_enabled?: boolean;        // default true
-  latitude?: number | null;        // -90…90
-  longitude?: number | null;       // -180…180
-  category?: SearchType | null;
-  max_results?: number | null;     // 1–20
-  model?: string | null;           // ≤ 100
-}
-
-export interface SearchDecision {
-  needs_search: boolean;
-  category: SearchType;            // default "web"
-  query: string;
-  reason: string;
-  confidence: number;              // 0–1
-  decided_by: DecidedBy;
-}
-
-export interface SearchResult {
-  title: string;
-  url: string;
-  domain: string;
-  snippet: string;
-  published_at: ISODateTime | null;
-  relevance: number;               // 0–1
-  freshness: number;               // 0–1
-  authority: number;               // 0–1
-  rank_score: number;              // 0–1
-  provider: string;                // "tavily"
-}
-
-export interface SearchResponse {
-  conversation_id: UUID;
-  title: string;
-  answer: string;
-  message: MessageResponse;
-  user_message: MessageResponse;
-  decision: SearchDecision;
-  results: SearchResult[];
-  provider: string | null;
-  cached: boolean;
-  search_duration_ms: number;
-  model: string;
-  usage: TokenUsageResponse;
-  latency_ms: number;
-  created: boolean;
-  place_intent: PlaceIntent | null;
-  places: BusinessResult[];
-  center: Coordinates | null;
-  location_required: boolean;
-}
-
-export interface SearchHistoryResponse {
-  id: UUID;
-  created_at: ISODateTime;
-  updated_at: ISODateTime;
-  user_id: UUID;
-  conversation_id: UUID | null;
-  query: string;
-  search_type: SearchType;
-  provider: string | null;
-  result_count: number;
-  duration_ms: number;
-  cached: boolean;
-}
-
-export interface SearchHistoryStats {
-  total: number;
-  cached: number;
-  by_type: Record<string, number>;
-  top_queries: string[];
-}
-
-export interface SearchDeletionResult {
-  deleted: number;
-}
-
-/* ---------- Search stream events ---------- */
-
-export interface DecisionEvent {
-  event: "decision";
-  decision: SearchDecision;
-}
-
-export interface SourcesEvent {
-  event: "sources";
-  results: SearchResult[];
-  provider: string | null;
-  cached: boolean;
-  duration_ms: number;
-}
-
-export interface PlacesEvent {
-  event: "places";
-  category: PlaceCategory | null;
-  center: Coordinates | null;
-  results: BusinessResult[];
-  provider: string | null;
-  cached: boolean;
-  duration_ms: number;
-}
-
-export interface LocationRequiredEvent {
-  event: "location_required";
-  category: PlaceCategory | null;
-  message: string;
-}
-
-export type SearchStreamEvent =
-  | LocationRequiredEvent | PlacesEvent | DecisionEvent | SourcesEvent
-  | StreamStartEvent | StreamDeltaEvent | StreamDoneEvent | StreamErrorEvent;
-
-/* =========================================================================
- * Maps & Places
- * ========================================================================= */
-
-export interface Coordinates {
-  latitude: number;    // -90…90
-  longitude: number;   // -180…180
-}
-
-export interface GeocodeRequest {
-  address: string;                 // 2–500
-  country_code?: string | null;    // ^[A-Za-z]{2}$
-  limit?: number;                  // 1–10, default 1
-}
-
-export interface ReverseGeocodeRequest {
-  latitude: number;
-  longitude: number;
-}
-
-export interface PlaceSearchRequest {
-  query: string;                   // 2–500
-  latitude?: number | null;
-  longitude?: number | null;
-  country_code?: string | null;    // ^[A-Za-z]{2}$
-  limit?: number;                  // 1–20, default 5
-}
-
-export interface NearbySearchRequest {
-  category?: PlaceCategory | null;
-  keyword?: string | null;         // ≤ 200
-  latitude?: number | null;
-  longitude?: number | null;
-  address?: string | null;         // ≤ 500
-  radius_meters?: number;          // 50–50000, default 3000
-  limit?: number;                  // 1–100, default 20
-  open_now?: boolean;              // default false
-  sort_by?: PlaceSortOrder;        // default "relevance"
-  save_location?: boolean;         // default true
-}
-
-export interface LocationResponse {
-  display_name: string;
-  latitude: number;
-  longitude: number;
-  address: string | null;
-  city: string | null;
-  state: string | null;
-  country: string | null;
-  country_code: string | null;
-  postal_code: string | null;
-  place_type: string | null;
-  osm_url: string | null;
-  provider: string;                // "nominatim"
-  cached: boolean;
-}
-
-export interface OpeningHours {
-  raw: string;                     // e.g. "Mo-Sa 09:00-21:00"
-  open_now: boolean | null;
-}
-
-export interface BusinessResult {
-  name: string;
-  category: PlaceCategory;
-  osm_type: string;                // "node" | "way" | "relation"
-  osm_id: number;
-  latitude: number;
-  longitude: number;
-  address: string | null;
-  city: string | null;
-  distance_meters: number;
-  osm_url: string;
-  phone: string | null;
-  website: string | null;
-  opening_hours: OpeningHours | null;
-  rating: number | null;           // 0–5, usually null
-  completeness: number;            // 0–1
-  popularity: number;              // 0–1
-  rank_score: number;              // 0–1
-  tags: Record<string, string>;
-}
-
-export interface NearbyResponse {
-  category: PlaceCategory | null;
-  center: Coordinates;
-  radius_meters: number;
-  location: LocationResponse | null;
-  results: BusinessResult[];
-  total: number;
-  provider: string;                // "overpass"
-  cached: boolean;
-  duration_ms: number;
-}
-
-export interface PlaceIntent {
-  needs_places: boolean;
-  category: PlaceCategory | null;
-  keyword: string | null;
-  radius_meters: number | null;
-  reason: string;
-  confidence: number;              // 0–1
-  decided_by: DecidedBy;
-}
-
-export interface UserLocation {
-  latitude: number | null;
-  longitude: number | null;
-  updated_at: ISODateTime | null;
-  city: string | null;
-  country: string | null;
-}
-
-export interface LocationHistoryResponse {
-  id: UUID;
-  created_at: ISODateTime;
-  updated_at: ISODateTime;
-  user_id: UUID;
-  conversation_id: UUID | null;
-  query: string;
-  search_type: string;
-  latitude: number | null;
-  longitude: number | null;
-  radius_meters: number | null;
-  provider: string | null;
-  result_count: number;
-  duration_ms: number;
-  cached: boolean;
-}
-
-export interface LocationHistoryStats {
-  total: number;
-  cached: number;
-  by_category: Record<string, number>;
-  top_queries: string[];
-}
-
-export interface LocationDeletionResult {
-  deleted: number;
-}
-
-/* =========================================================================
- * Favourites
- * ========================================================================= */
-
-export interface AddFavoriteRequest {
-  title: string;                   // 1–255
-  type?: FavoriteType;             // default "other"
-  external_id: string;             // 1–255
-  metadata?: Record<string, unknown>;
-}
-
-export interface UpdateFavoriteRequest {
-  title?: string | null;           // 1–255
-  metadata?: Record<string, unknown> | null;
-}
-
-export interface FavoriteResponse {
-  id: UUID;
-  created_at: ISODateTime;
-  updated_at: ISODateTime;
-  user_id: UUID;
-  title: string;
-  type: FavoriteType;
-  external_id: string;
-  metadata: Record<string, unknown>;
-}
-
-export interface FavoriteCategoryCount {
-  type: FavoriteType;
-  label: string;
-  count: number;
-}
-
-export interface FavoriteStats {
-  total: number;
-  categories: FavoriteCategoryCount[];
-}
-
-export interface FavoriteDeletionResult {
-  deleted: number;
-}
-
-/* =========================================================================
- * Dashboard
- * ========================================================================= */
-
-export interface ChatSummary {
-  total: number;
-  archived: number;
-  pinned: number;
-  messages: number;
-  messages_sent: number;
-}
-
-export interface SearchUsageSummary {
-  total: number;
-  web: number;
-  map: number;
-  cached: number;
-  cache_hit_rate: number;          // 0–1
-  by_type: Record<string, number>;
-}
-
-export interface FavoriteSummary {
-  total: number;
-  by_type: Record<string, number>;
-}
-
-export interface AIUsageSummary {
-  total_tokens: number;
-  conversations: number;
-  average_tokens_per_conversation: number;
-}
-
-export interface ActivityEntry {
-  kind: "conversation" | "search";
-  title: string;
-  reference: string;               // id of the underlying record
-  occurred_at: ISODateTime;
-  details: Record<string, unknown>;
-}
-
-export interface DashboardSummary {
-  chats: ChatSummary;
-  searches: SearchUsageSummary;
-  favorites: FavoriteSummary;
-  ai_usage: AIUsageSummary;
-  recent_activity: ActivityEntry[];
-  since: ISODateTime;
-  generated_at: ISODateTime;
-}
-
-/* =========================================================================
- * Administration
- * ========================================================================= */
-
-export interface AdminUserDetail {
-  id: UUID;
-  email: string;
-  username: string;
-  display_name: string;
-  is_active: boolean;
-  is_verified: boolean;
-  is_superuser: boolean;
-  is_deleted: boolean;
-  last_login: ISODateTime | null;
-  created_at: ISODateTime;
-  deleted_at: ISODateTime | null;
-  conversations: number;
-  messages: number;
-  searches: number;
-  favorites: number;
-  total_tokens: number;
-}
-
-export interface AdminActionResult {
-  user: AdminUserDetail;
-  action: string;
-}
-
-export interface PlatformStatistics {
-  users: UserStatistics;
-  conversations: number;
-  messages: number;
-  searches: number;
-  favorites: number;
-  requests: number;                // this worker only
-  cache: Record<string, unknown>;  // this worker only
-  uptime_seconds: number;
-}
-
-export interface DatabaseStatistics {
-  healthy: boolean;
-  latency_ms: number | null;
-  host: string;
-  pool: Record<string, unknown>;
-  tables: Record<string, number>;
-  rows: number;
-}
-
-/* =========================================================================
- * System, Health & Operations
- * ========================================================================= */
-
-export interface ServiceInfo {
-  app_name: string;
-  version: string;
-  environment: string;
-  description: string;
-  docs_url: string | null;
-  health_url: string;
-}
-
-export interface VersionInfo {
-  app_name: string;
-  version: string;
-  api_version: string;
-  environment: string;
-  python_version: string;
-}
-
-export interface ComponentHealth {
-  name: string;
-  status: HealthStatus;
-  latency_ms: number | null;
-  details: Record<string, unknown>;
-}
-
-export interface HealthCheck {
-  status: HealthStatus;
-  app_name: string;
-  version: string;
-  environment: string;
-  uptime_seconds: number;
-  timestamp: ISODateTime;
-  components: ComponentHealth[];
-}
-
-export interface LivenessCheck {
-  status: HealthStatus;
-  timestamp: ISODateTime;
-}
-
-export interface DependencyStatus {
-  name: string;                    // "database" | "redis" | "groq" | "tavily" | "nominatim" | "overpass"
-  kind: string;                    // "datastore" | "ai" | "search" | "maps"
-  configured: boolean;
-  healthy: boolean;
-  latency_ms: number | null;
-  endpoint: string | null;
-  details: Record<string, unknown>;
-}
-
-export interface DependencyReport {
-  status: HealthStatus;
-  checked_at: ISODateTime;
-  required: DependencyStatus[];
-  optional: DependencyStatus[];
-}
-
-export interface SystemHealthReport {
-  status: string;                  // "healthy" | "degraded" | "unhealthy"
-  version: string;
-  environment: string;
-  uptime_seconds: number;
-  components: Record<string, unknown>[];
-  database: Record<string, unknown>;
-  redis: Record<string, unknown>;
-  upstreams: Record<string, unknown>;
-  requests: Record<string, unknown>;
-  cache: Record<string, unknown>;
-  http: Record<string, unknown>;
-}
-
-export interface RequestMetrics {
-  total: number;
-  per_second: number;
-  client_errors: number;
-  server_errors: number;
-  by_status_class: Record<string, number>;
-  slow: number;
-  duration: Record<string, unknown>;        // count, mean, p50, p95, p99, max (ms)
-  slowest_recent: Record<string, unknown>[];
-  endpoints: Record<string, unknown>;
-}
-
-export interface CacheMetrics {
-  hits: number;
-  misses: number;
-  lookups: number;
-  hit_rate: number;                // 0–1
-  miss_rate: number;               // 0–1
-  writes: number;
-  invalidations: number;
-  errors: number;
-  namespaces: Record<string, unknown>;
-}
-
-export interface MetricsResponse {
-  uptime_seconds: number;
-  requests: RequestMetrics;
-  cache: CacheMetrics;
-  upstreams: Record<string, unknown>;
-  rate_limiting: Record<string, unknown>;
-  streaming: Record<string, unknown>;
-  background_tasks: Record<string, unknown>;
-}
-
-export interface CacheNamespaceReport {
-  entries: number;
-  ttl_seconds: number | null;
-  error: string | null;
-}
-
-export interface CacheReport {
-  enabled: boolean;
-  default_ttl_seconds: number;
-  namespaces: Record<string, CacheNamespaceReport>;
-  effectiveness: CacheMetrics;
-  redis: Record<string, unknown>;
-  in_flight_requests: number;
-}
-
-export interface CachePurgeRequest {
-  namespace?: string | null;       // ≤ 64; omit to clear everything
-}
-
-export interface CachePurgeResult {
-  removed: number;
-  namespace: string;
-}
-
-export interface MaintenanceRequest {
-  tasks?: MaintenanceTask[] | null;
-  wait?: boolean;                  // default false
-}
-
-export interface MaintenanceTaskResult {
-  task: string;
-  removed: number;
-  duration_ms: number;
-  skipped: string | null;
-  error: string | null;
-}
-
-export interface MaintenanceResponse {
-  scheduled: boolean;
-  removed: number;
-  tasks: MaintenanceTaskResult[];
-  failed: string[];
-}
-
-/* =========================================================================
- * Query-parameter shapes
- * ========================================================================= */
-
-export interface ListFavoritesQuery extends PaginationParams {
-  type?: FavoriteType;
-  q?: string;                      // ≤ 200
-}
-
-export interface RemoveFavoritesQuery {
-  type?: FavoriteType;
-  external_id?: string;            // ≤ 255
-}
-
-export interface ListConversationsQuery extends PaginationParams {
-  q?: string;                      // ≤ 200
-  archived?: boolean;
-  pinned?: boolean;
-}
-
-export interface ListHistoryQuery extends PaginationParams {
-  q?: string;                      // ≤ 200
-  provider?: string;               // ≤ 50
-  cached?: boolean;
-  since?: ISODateTime;
-  until?: ISODateTime;
-}
-
-export interface ListUsersQuery extends PaginationParams {
-  q?: string;                      // ≤ 200
-  is_active?: boolean;
-  is_verified?: boolean;
-  is_superuser?: boolean;
-  include_deleted?: boolean;       // default false
-}
-
-/* =========================================================================
- * Endpoint → type map (handy for a typed client)
- * ========================================================================= */
-
-export interface Endpoints {
-  "POST /auth/register":                        { body: RegisterRequest;        response: AuthenticatedResponse };
-  "POST /auth/login":                           { body: LoginRequest;           response: AuthenticatedResponse };
-  "POST /auth/refresh":                         { body: RefreshTokenRequest;    response: TokenResponse };
-  "POST /auth/logout":                          { body: LogoutRequest;          response: OperationResult };
-  "GET  /auth/me":                              { response: CurrentUserResponse };
-  "POST /auth/change-password":                 { body: ChangePasswordRequest;  response: OperationResult };
-  "POST /auth/forgot-password":                 { body: ForgotPasswordRequest;  response: PasswordResetIssued };
-  "POST /auth/reset-password":                  { body: ResetPasswordRequest;   response: OperationResult };
-
-  "GET    /users":                              { query: ListUsersQuery;        response: UserResponse[] };
-  "GET    /users/statistics":                   { response: Record<string, number> };
-  "GET    /users/me":                           { response: UserResponse };
-  "PATCH  /users/me":                           { body: UpdateUserRequest;      response: UserResponse };
-  "DELETE /users/me":                           { body: DeleteAccountRequest;   response: OperationResult };
-  "GET    /users/me/account":                   { response: AccountInfoResponse };
-  "POST   /users/me/deactivate":                { response: OperationResult };
-  "POST   /users/me/profile-picture":           { body: FormData;               response: ProfileImageResponse };
-  "DELETE /users/me/profile-picture":           { response: UserResponse };
-  "GET    /users/{user_id}":                    { response: PublicUserResponse };
-  "POST   /users/{user_id}/reactivate":         { response: UserResponse };
-
-  "POST   /chat":                               { body: ChatRequest;            response: ChatResponse };
-  "POST   /chat/stream":                        { body: ChatRequest;            response: ChatStreamEvent };
-  "GET    /chat/conversations":                 { query: ListConversationsQuery; response: ConversationResponse[] };
-  "DELETE /chat/conversations":                 { response: DeletionResult };
-  "GET    /chat/conversations/statistics":      { response: ConversationStats };
-  "GET    /chat/conversations/{id}":            { query: PaginationParams;      response: ConversationDetailResponse };
-  "PATCH  /chat/conversations/{id}":            { body: RenameConversationRequest; response: ConversationResponse };
-  "DELETE /chat/conversations/{id}":            { response: DeletionResult };
-  "POST   /chat/conversations/{id}/archive":    { response: ConversationResponse };
-  "PUT    /chat/conversations/{id}/pin":        { body: ConversationStateRequest;  response: ConversationResponse };
-  "POST   /chat/conversations/{id}/restore":    { response: ConversationResponse };
-
-  "POST   /search":                             { body: SearchRequest;          response: SearchResponse };
-  "POST   /search/stream":                      { body: SearchRequest;          response: SearchStreamEvent };
-  "GET    /search/history":                     { query: ListHistoryQuery;      response: SearchHistoryResponse[] };
-  "DELETE /search/history":                     { response: SearchDeletionResult };
-  "GET    /search/history/statistics":          { response: SearchHistoryStats };
-  "DELETE /search/history/{entry_id}":          { response: null };
-
-  "POST   /location/geocode":                   { body: GeocodeRequest;         response: LocationResponse[] };
-  "POST   /location/reverse-geocode":           { body: ReverseGeocodeRequest;  response: LocationResponse };
-  "POST   /location/search":                    { body: PlaceSearchRequest;     response: LocationResponse[] };
-  "POST   /location/nearby":                    { body: NearbySearchRequest;    response: NearbyResponse };
-  "GET    /location/me":                        { response: UserLocation };
-  "DELETE /location/me":                        { response: UserLocation };
-  "GET    /location/history":                   { query: ListHistoryQuery;      response: LocationHistoryResponse[] };
-  "DELETE /location/history":                   { response: LocationDeletionResult };
-  "GET    /location/history/statistics":        { response: LocationHistoryStats };
-  "DELETE /location/history/{entry_id}":        { response: null };
-
-  "POST   /favorites":                          { body: AddFavoriteRequest;     response: FavoriteResponse };
-  "GET    /favorites":                          { query: ListFavoritesQuery;    response: FavoriteResponse[] };
-  "DELETE /favorites":                          { query: RemoveFavoritesQuery;  response: FavoriteDeletionResult };
-  "GET    /favorites/categories":               { response: FavoriteStats };
-  "GET    /favorites/{favorite_id}":            { response: FavoriteResponse };
-  "PATCH  /favorites/{favorite_id}":            { body: UpdateFavoriteRequest;  response: FavoriteResponse };
-  "DELETE /favorites/{favorite_id}":            { response: null };
-
-  "GET /dashboard":                             { response: DashboardSummary };
-
-  "GET    /admin/users":                        { query: ListUsersQuery;        response: UserResponse[] };
-  "GET    /admin/users/statistics":             { response: UserStatistics };
-  "GET    /admin/users/{user_id}":              { response: AdminUserDetail };
-  "DELETE /admin/users/{user_id}":              { response: AdminActionResult };
-  "POST   /admin/users/{user_id}/disable":      { response: AdminActionResult };
-  "POST   /admin/users/{user_id}/enable":       { response: AdminActionResult };
-  "GET    /admin/statistics":                   { response: PlatformStatistics };
-  "GET    /admin/statistics/database":          { response: DatabaseStatistics };
-  "GET    /admin/statistics/cache":             { response: Record<string, unknown> };
-  "GET    /admin/statistics/redis":             { response: Record<string, unknown> };
-
-  "GET    /system/health":                      { response: SystemHealthReport };
-  "GET    /system/metrics":                     { response: MetricsResponse };
-  "DELETE /system/metrics":                     { response: MetricsResponse };
-  "GET    /system/cache":                       { response: CacheReport };
-  "DELETE /system/cache":                       { body: CachePurgeRequest;      response: CachePurgeResult };
-  "POST   /system/maintenance":                 { body: MaintenanceRequest;     response: MaintenanceResponse };
-
-  "GET /health":                                { response: HealthCheck };
-  "GET /health/live":                           { response: LivenessCheck };
-  "GET /health/ready":                          { response: HealthCheck };
-  "GET /health/dependencies":                   { response: DependencyReport };
-  "GET /version":                               { response: VersionInfo };
-}
+// Validate client-side first, from /app/config.
+if (file.size > config.max_upload_size_mb * 1024 * 1024) throw new Error("Too large");
+
+const form = new FormData();
+form.append("file", file);
+const uploaded = await api.post("/upload/attachment", form);   // let the browser set the boundary
+
+persist(uploaded.key);        // the KEY, not the url
+show(uploaded.url);
 ```
 
----
+Do not set `Content-Type` yourself on a `FormData` request — the browser must add the multipart
+boundary. Client-side validation is a courtesy; the server re-checks the **bytes** regardless.
 
-## 24. Enumerations
+### 11 · Settings synchronisation
 
-### `FavoriteType` (8)
+```ts
+// On sign-in: load once into a store.
+const settings = await api.get("/settings");
+applyTheme(settings.theme, settings.accent_color);
 
-`business` · `place` · `property` · `hotel` · `restaurant` · `conversation` · `search` · `other`
+// On change: PATCH only what changed; the response is the whole object.
+const updated = await api.patch("/settings", { theme: "dark" });
+replaceSettingsStore(updated);      // authoritative — replace, don't merge
+```
 
-### `SearchType` (21)
+Because `PATCH` returns the complete `SettingsResponse`, replace your store outright rather than
+merging. Changing `theme` or `accent_color` also raises a notification.
 
-`web` · `news` · `technology` · `programming` · `company` · `product` · `medical` · `education` ·
-`travel` · `finance` · `sports` · `science` · `chat` · `map` · `business` · `property` · `hotel` ·
-`restaurant` · `plumber` · `electrician` · `other`
+### 12 · Onboarding
 
-`map`, `business`, `property`, `hotel`, `restaurant`, `plumber` and `electrician` are recorded in the
-**location** history; every other value is recorded in the **web-search** history. The two sets are
-disjoint, which is why clearing one history never empties the other.
+```ts
+const { completed, steps } = await api.get("/onboarding");
+if (!completed) runOnboarding(steps);          // steps come from the server
+await api.post("/onboarding/complete");        // idempotent
+```
 
-### `PlaceCategory` (34)
-
-| Group | Values |
-| --- | --- |
-| Trades & services | `plumber`, `electrician`, `mechanic`, `barber`, `salon` |
-| Food & drink | `restaurant`, `cafe`, `coffee_shop` |
-| Stay | `hotel`, `airbnb` |
-| Health | `hospital`, `clinic`, `pharmacy` |
-| Money | `bank`, `atm` |
-| Worship | `mosque`, `church` |
-| Education | `school`, `university` |
-| Retail | `shopping_mall`, `supermarket` |
-| Property | `property_agency`, `rental_home`, `apartment` |
-| Work & fitness | `gym`, `coworking_space` |
-| Transport | `petrol_station`, `taxi_service`, `bus_stop`, `train_station`, `airport` |
-| Civic | `police_station`, `government_office`, `post_office` |
-
-### `PlaceSortOrder` (4)
-
-`relevance` (default — blends distance, completeness and popularity) · `distance` · `rating` · `name`
-
-### `MessageRole` (4)
-
-`system` · `user` · `assistant` · `tool`
-
-### `HealthStatus` (3)
-
-`healthy` · `degraded` · `unhealthy`
-
-### `SortOrder` (2)
-
-`asc` · `desc`
-
-### `MaintenanceTask` (5)
-
-`conversations` · `expired_cache` · `search_history` · `logs` · `temporary_files`
-
-### `ErrorCode` (46)
-
-See the full catalogue in [§7](#7-error-response-format).
+`user.onboarding_completed` is also on every auth payload — use it to decide at sign-in without
+an extra call.
 
 ---
 
-## Appendix: Endpoint Index
+## Project structure
 
-| # | Method | Route | Auth | Section |
-| --- | --- | --- | --- | --- |
-| 1 | `GET` | `/` | None | [Service & Meta](#171-service--meta) |
-| 2 | `GET` | `/api/v1` | None | [Service & Meta](#171-service--meta) |
-| 3 | `GET` | `/api/v1/version` | None | [Service & Meta](#171-service--meta) |
-| 4 | `GET` | `/api/v1/health` | None | [Health](#172-health) |
-| 5 | `GET` | `/api/v1/health/live` | None | [Health](#172-health) |
-| 6 | `GET` | `/api/v1/health/ready` | None | [Health](#172-health) |
-| 7 | `GET` | `/api/v1/health/dependencies` | None | [Health](#172-health) |
-| 8 | `POST` | `/api/v1/auth/register` | None | [Authentication](#173-authentication) |
-| 9 | `POST` | `/api/v1/auth/login` | None | [Authentication](#173-authentication) |
-| 10 | `POST` | `/api/v1/auth/refresh` | None | [Authentication](#173-authentication) |
-| 11 | `POST` | `/api/v1/auth/logout` | Token | [Authentication](#173-authentication) |
-| 12 | `GET` | `/api/v1/auth/me` | Token | [Authentication](#173-authentication) |
-| 13 | `POST` | `/api/v1/auth/change-password` | Active | [Authentication](#173-authentication) |
-| 14 | `POST` | `/api/v1/auth/forgot-password` | None | [Authentication](#173-authentication) |
-| 15 | `POST` | `/api/v1/auth/reset-password` | None | [Authentication](#173-authentication) |
-| 16 | `GET` | `/api/v1/users` | Superuser | [Users](#174-users) |
-| 17 | `GET` | `/api/v1/users/statistics` | Superuser | [Users](#174-users) |
-| 18 | `GET` | `/api/v1/users/me` | Token | [Users](#174-users) |
-| 19 | `PATCH` | `/api/v1/users/me` | Active | [Users](#174-users) |
-| 20 | `DELETE` | `/api/v1/users/me` | Active | [Users](#174-users) |
-| 21 | `GET` | `/api/v1/users/me/account` | Token | [Users](#174-users) |
-| 22 | `POST` | `/api/v1/users/me/deactivate` | Active | [Users](#174-users) |
-| 23 | `POST` | `/api/v1/users/me/profile-picture` | Active | [Users](#174-users) |
-| 24 | `DELETE` | `/api/v1/users/me/profile-picture` | Active | [Users](#174-users) |
-| 25 | `GET` | `/api/v1/users/{user_id}` | Active | [Users](#174-users) |
-| 26 | `POST` | `/api/v1/users/{user_id}/reactivate` | Superuser | [Users](#174-users) |
-| 27 | `POST` | `/api/v1/chat` | Active | [AI Chat](#175-ai-chat) |
-| 28 | `POST` | `/api/v1/chat/stream` | Active | [AI Chat](#175-ai-chat) |
-| 29 | `GET` | `/api/v1/chat/conversations` | Active | [AI Chat](#175-ai-chat) |
-| 30 | `DELETE` | `/api/v1/chat/conversations` | Active | [AI Chat](#175-ai-chat) |
-| 31 | `GET` | `/api/v1/chat/conversations/statistics` | Active | [AI Chat](#175-ai-chat) |
-| 32 | `GET` | `/api/v1/chat/conversations/{conversation_id}` | Active | [AI Chat](#175-ai-chat) |
-| 33 | `PATCH` | `/api/v1/chat/conversations/{conversation_id}` | Active | [AI Chat](#175-ai-chat) |
-| 34 | `DELETE` | `/api/v1/chat/conversations/{conversation_id}` | Active | [AI Chat](#175-ai-chat) |
-| 35 | `POST` | `/api/v1/chat/conversations/{conversation_id}/archive` | Active | [AI Chat](#175-ai-chat) |
-| 36 | `PUT` | `/api/v1/chat/conversations/{conversation_id}/pin` | Active | [AI Chat](#175-ai-chat) |
-| 37 | `POST` | `/api/v1/chat/conversations/{conversation_id}/restore` | Active | [AI Chat](#175-ai-chat) |
-| 38 | `POST` | `/api/v1/search` | Active | [Web Search](#176-web-search) |
-| 39 | `POST` | `/api/v1/search/stream` | Active | [Web Search](#176-web-search) |
-| 40 | `GET` | `/api/v1/search/history` | Active | [Web Search](#176-web-search) |
-| 41 | `DELETE` | `/api/v1/search/history` | Active | [Web Search](#176-web-search) |
-| 42 | `GET` | `/api/v1/search/history/statistics` | Active | [Web Search](#176-web-search) |
-| 43 | `DELETE` | `/api/v1/search/history/{entry_id}` | Active | [Web Search](#176-web-search) |
-| 44 | `POST` | `/api/v1/location/geocode` | Active | [Maps & Places](#177-maps--places) |
-| 45 | `POST` | `/api/v1/location/reverse-geocode` | Active | [Maps & Places](#177-maps--places) |
-| 46 | `POST` | `/api/v1/location/search` | Active | [Maps & Places](#177-maps--places) |
-| 47 | `POST` | `/api/v1/location/nearby` | Active | [Maps & Places](#177-maps--places) |
-| 48 | `GET` | `/api/v1/location/me` | Active | [Maps & Places](#177-maps--places) |
-| 49 | `DELETE` | `/api/v1/location/me` | Active | [Maps & Places](#177-maps--places) |
-| 50 | `GET` | `/api/v1/location/history` | Active | [Maps & Places](#177-maps--places) |
-| 51 | `DELETE` | `/api/v1/location/history` | Active | [Maps & Places](#177-maps--places) |
-| 52 | `GET` | `/api/v1/location/history/statistics` | Active | [Maps & Places](#177-maps--places) |
-| 53 | `DELETE` | `/api/v1/location/history/{entry_id}` | Active | [Maps & Places](#177-maps--places) |
-| 54 | `POST` | `/api/v1/favorites` | Active | [Favourites](#178-favourites) |
-| 55 | `GET` | `/api/v1/favorites` | Active | [Favourites](#178-favourites) |
-| 56 | `DELETE` | `/api/v1/favorites` | Active | [Favourites](#178-favourites) |
-| 57 | `GET` | `/api/v1/favorites/categories` | Active | [Favourites](#178-favourites) |
-| 58 | `GET` | `/api/v1/favorites/{favorite_id}` | Active | [Favourites](#178-favourites) |
-| 59 | `PATCH` | `/api/v1/favorites/{favorite_id}` | Active | [Favourites](#178-favourites) |
-| 60 | `DELETE` | `/api/v1/favorites/{favorite_id}` | Active | [Favourites](#178-favourites) |
-| 61 | `GET` | `/api/v1/dashboard` | Active | [Dashboard](#179-dashboard) |
-| 62 | `GET` | `/api/v1/admin/users` | Superuser | [Administration](#1710-administration) |
-| 63 | `GET` | `/api/v1/admin/users/statistics` | Superuser | [Administration](#1710-administration) |
-| 64 | `GET` | `/api/v1/admin/users/{user_id}` | Superuser | [Administration](#1710-administration) |
-| 65 | `DELETE` | `/api/v1/admin/users/{user_id}` | Superuser | [Administration](#1710-administration) |
-| 66 | `POST` | `/api/v1/admin/users/{user_id}/disable` | Superuser | [Administration](#1710-administration) |
-| 67 | `POST` | `/api/v1/admin/users/{user_id}/enable` | Superuser | [Administration](#1710-administration) |
-| 68 | `GET` | `/api/v1/admin/statistics` | Superuser | [Administration](#1710-administration) |
-| 69 | `GET` | `/api/v1/admin/statistics/database` | Superuser | [Administration](#1710-administration) |
-| 70 | `GET` | `/api/v1/admin/statistics/cache` | Superuser | [Administration](#1710-administration) |
-| 71 | `GET` | `/api/v1/admin/statistics/redis` | Superuser | [Administration](#1710-administration) |
-| 72 | `GET` | `/api/v1/system/health` | None | [Operations](#1711-operations) |
-| 73 | `GET` | `/api/v1/system/metrics` | Superuser | [Operations](#1711-operations) |
-| 74 | `DELETE` | `/api/v1/system/metrics` | Superuser | [Operations](#1711-operations) |
-| 75 | `GET` | `/api/v1/system/cache` | Superuser | [Operations](#1711-operations) |
-| 76 | `DELETE` | `/api/v1/system/cache` | Superuser | [Operations](#1711-operations) |
-| 77 | `POST` | `/api/v1/system/maintenance` | Superuser | [Operations](#1711-operations) |
+```
+queryly_backend/
+├── app/
+│   ├── main.py                  Application factory, lifespan, OpenAPI metadata
+│   ├── api/v1/
+│   │   ├── router.py            Aggregates every feature router
+│   │   └── routes/              One module per file — the presentation layer only
+│   │       ├── auth.py  users.py  settings.py
+│   │       ├── chat.py  search.py  location.py
+│   │       ├── properties.py  visits.py  support.py  company.py
+│   │       ├── notifications.py  uploads.py
+│   │       ├── favorites.py  dashboard.py
+│   │       └── admin.py  system.py  health.py  version.py  root.py
+│   ├── core/                    Cross-cutting infrastructure
+│   │   ├── config.py            Pydantic settings — every value from the environment
+│   │   ├── database.py          Async engine, session dependency, connection pool
+│   │   ├── redis.py             Pooled client and startup validation
+│   │   ├── security.py  password.py  tokens.py     JWT, Argon2id, digests
+│   │   ├── dependencies.py      Every injectable — services, repositories, guards
+│   │   ├── exceptions.py        Exception hierarchy and global handlers
+│   │   ├── middleware.py        Request id, timing, logging, security headers, CORS, gzip
+│   │   ├── rate_limit.py        Per-address and per-account limiting
+│   │   ├── storage.py           File-storage backend behind a protocol
+│   │   └── constants.py         Every literal, in one place
+│   ├── models/                  SQLAlchemy models — 21 tables
+│   ├── schemas/                 Pydantic request/response models
+│   ├── repositories/            Data access; the only layer that writes SQL
+│   ├── services/                Business rules and orchestration
+│   ├── data/                    Static domain data (catalogue seed, FAQs, company profile)
+│   ├── common/                  Enums, protocols and shared types
+│   └── utils/                   Pure helpers — pagination, SSE, tokens, geo, dates
+├── db/migrations/               Alembic environment and revisions
+├── tests/                       Test suite
+├── scripts/                     Connectivity check, catalogue seed, dev/prod runners
+├── media/                       Local file store (avatars, attachments, generated images)
+└── logs/                        Rotating application, error and access logs
+```
 
-**77 operations across 61 paths** — the complete surface of Queryly v1.
+**The layering rule:** a route never contains business logic. It validates, calls a service and
+renders a response. Services own the rules; repositories own the queries.
 
 ---
 
-*This document matches the OpenAPI schema served at `GET /openapi.json`. When the two ever
-disagree, the OpenAPI document is authoritative and this file should be corrected.*
+## Changelog
 
+### Version 1.0.0
 
+First complete release. **106 endpoints across 21 tags**, backed by 21 database tables.
 
+**Modules implemented**
 
+| Module | Endpoints | Highlights |
+| --- | --- | --- |
+| Authentication | 12 | JWT with database-backed refresh rotation, replay detection, opaque single-use reset and verification links, session listing, sign-out everywhere |
+| Users | 8 | Profile, account info, avatar, deactivation, soft-delete, public profiles |
+| Settings & onboarding | 5 | Unified preferences across two tables, first-run flow, public app config |
+| AI Chat | 19 | Groq completions, SSE streaming, message editing with retained history, reply regeneration, chat search, per-completion usage ledger with cost estimates |
+| Web Search | 6 | Automatic search routing, Tavily sources with ranking, streamed decision/sources events, history |
+| Maps & Places | 10 | Nominatim geocoding, Overpass nearby search across 34 place categories, stored user location, history |
+| Properties | 5 | Catalogue browse, filtered search, facets, scored recommendations from natural language |
+| Property Visits | 5 | Booking with slot rules, reschedule, cancel, duplicate-booking protection |
+| Customer Support | 11 | Tickets with quotable references, complaints, refund workflow, human escalation, FAQ library |
+| Company | 2 | Profile, offices with coordinates |
+| Notifications | 6 | Feed, cached unread badge, read/clear, 20 event types across 7 categories |
+| Activity | 3 | Append-only audit timeline, 20 action types |
+| Uploads | 3 | Magic-byte validation, avatars and attachments, server-generated paths |
+| Image Generation | 5 | Provider abstraction with Pollinations implemented, job history preserving failures |
+| Favourites | 7 | Pointer-not-copy bookmarks across 8 entity types |
+| Dashboard | 1 | Single-request activity summary |
+| Health & Meta | 7 | Aggregate health, liveness, readiness, dependency and version reporting |
+| Administration | 13 | Account moderation, platform and infrastructure statistics |
+| Operations | 6 | Metrics, cache inspection, deep health, maintenance jobs |
 
+**Cross-cutting**
 
+- Uniform response envelope on every JSON endpoint, with `request_id` correlation throughout
+- 59 stable, machine-readable error codes
+- Per-address and per-account rate limiting with `X-RateLimit-*` headers
+- Request de-duplication on the endpoints that cost money upstream
+- Security headers, CORS, trusted-host and gzip middleware
+- Background tasks for notifications and activity, so recording never blocks or fails an action
+
+**Known limitations**
+
+- **Email delivery is mocked.** Reset and verification links are logged; outside production the
+  raw token is also returned in the response body.
+- **Property, FAQ and company data are seeded fixtures**, not a live agency feed. Every source
+  sits behind a narrow function so replacing it touches one package.
+- **Only the `pollinations` image provider is configured.** The other four are declared and
+  return a 502 naming the credential they need.
+- **Human-agent escalation is mocked** — the ticket state change is real, no agent is paged.
+
+---
+
+*Generated from the live OpenAPI schema of a running Queryly 1.0.0 instance and verified against
+real responses. Regenerate this document whenever the API surface changes.*

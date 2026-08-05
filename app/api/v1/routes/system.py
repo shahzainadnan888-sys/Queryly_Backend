@@ -10,6 +10,8 @@ orchestrators and load balancers must be able to reach without credentials.
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, BackgroundTasks, status
 
 from app.core.config import Settings
@@ -170,7 +172,11 @@ async def purge_cache(
         "and Redis, upstream latency, throughput, error counts and cache hit "
         "rate.\n\n"
         "Open deliberately, so an orchestrator can read it without holding "
-        "credentials. It exposes no user data and no configuration secrets.\n\n"
+        "credentials. It exposes no user data and no configuration secrets: "
+        "dependency **hostnames are redacted** here, because an anonymous "
+        "caller has no use for them and they name the infrastructure. An "
+        "administrator reads them from `/admin/statistics/database` and "
+        "`/admin/statistics/redis`.\n\n"
         "The status follows the same rule as the probes: one failing "
         "dependency is `degraded`, all of them failing is `unhealthy`. Use "
         "`/health/ready` for a readiness gate — this endpoint always answers "
@@ -194,9 +200,11 @@ async def system_health(
         version=config.APP_VERSION,
         environment=config.APP_ENV.value,
         uptime_seconds=check.uptime_seconds,
-        components=[component.model_dump(mode="json") for component in check.components],
-        database=database,
-        redis=redis_report,
+        components=[
+            _redact(component.model_dump(mode="json")) for component in check.components
+        ],
+        database=_redact(database),
+        redis=_redact(redis_report),
         upstreams=recorder.upstream_snapshot(),
         requests=_request_summary(recorder),
         cache=_cache_summary(recorder),
@@ -280,6 +288,32 @@ async def _run_maintenance(
     """
     async with session_factory() as session:
         await MaintenanceService(session=session, config=config).run(tasks)
+
+
+#: Keys stripped from the open health report. A hostname names the
+#: infrastructure — the Neon endpoint, the Upstash endpoint — and an anonymous
+#: caller reading a liveness report has no use for it. Administrators still see
+#: them through the ``/admin/statistics/*`` routes, which require a session.
+_REDACTED_HEALTH_KEYS: frozenset[str] = frozenset({"host", "hostname", "url", "dsn"})
+
+
+def _redact(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return a health payload with infrastructure identifiers removed.
+
+    Applied recursively so a nested ``details`` block cannot smuggle a hostname
+    past the top-level filter.
+
+    Args:
+        payload: A component, database or cache health report.
+
+    Returns:
+        The same report without any key naming a host.
+    """
+    return {
+        key: _redact(value) if isinstance(value, dict) else value
+        for key, value in payload.items()
+        if key not in _REDACTED_HEALTH_KEYS
+    }
 
 
 def _request_summary(recorder: MetricsService) -> dict[str, object]:
