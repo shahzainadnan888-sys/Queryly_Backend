@@ -5,10 +5,12 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Path, Query, status
+from fastapi import APIRouter, BackgroundTasks, Path, Query, status
 
 from app.common.enums import (
+    ActivityType,
     ComplaintStatus,
+    NotificationType,
     RefundStatus,
     TicketCategory,
     TicketStatus,
@@ -16,8 +18,10 @@ from app.common.enums import (
 from app.core.constants import Tags
 from app.core.dependencies import (
     ActiveUserDep,
+    ActivityServiceDep,
     ComplaintServiceDep,
     FaqServiceDep,
+    NotificationServiceDep,
     PaginationDep,
     RefundServiceDep,
     TicketServiceDep,
@@ -111,7 +115,12 @@ async def list_faq_categories(faqs: FaqServiceDep) -> APIResponse[list[str]]:
     responses=_AUTH,
 )
 async def create_ticket(
-    payload: TicketCreate, user: ActiveUserDep, tickets: TicketServiceDep
+    payload: TicketCreate,
+    user: ActiveUserDep,
+    tickets: TicketServiceDep,
+    notifications: NotificationServiceDep,
+    activity: ActivityServiceDep,
+    background: BackgroundTasks,
 ) -> APIResponse[TicketResponse]:
     """Raise a ticket for the caller."""
     ticket = await tickets.create(
@@ -120,6 +129,23 @@ async def create_ticket(
         subject=payload.subject,
         description=payload.description,
         priority=payload.priority,
+    )
+    background.add_task(
+        notifications.notify,
+        user_id=user.id,
+        type=NotificationType.SUPPORT_TICKET_CREATED,
+        title=f"Ticket {ticket.ticket_number} raised",
+        message=ticket.subject,
+        action_url=f"/support/tickets/{ticket.id}",
+        metadata={"ticket_id": str(ticket.id), "ticket_number": ticket.ticket_number},
+    )
+    background.add_task(
+        activity.record,
+        user_id=user.id,
+        activity_type=ActivityType.SUPPORT_TICKET,
+        title=f"Raised support ticket {ticket.ticket_number}",
+        description=ticket.subject,
+        metadata={"ticket_id": str(ticket.id)},
     )
     return success_response(
         TicketResponse.model_validate(ticket),
@@ -199,7 +225,12 @@ async def get_ticket(
     responses=_NOT_FOUND,
 )
 async def create_complaint(
-    payload: ComplaintCreate, user: ActiveUserDep, complaints: ComplaintServiceDep
+    payload: ComplaintCreate,
+    user: ActiveUserDep,
+    complaints: ComplaintServiceDep,
+    notifications: NotificationServiceDep,
+    activity: ActivityServiceDep,
+    background: BackgroundTasks,
 ) -> APIResponse[ComplaintResponse]:
     """Record a complaint for the caller."""
     complaint = await complaints.submit(
@@ -208,6 +239,21 @@ async def create_complaint(
         description=payload.description,
         subject=payload.subject,
         ticket_id=payload.ticket_id,
+    )
+    background.add_task(
+        notifications.notify,
+        user_id=user.id,
+        type=NotificationType.COMPLAINT_CREATED,
+        title="Complaint submitted",
+        message="We have your complaint and will review it shortly.",
+        metadata={"complaint_id": str(complaint.id), "ticket_id": str(complaint.ticket_id)},
+    )
+    background.add_task(
+        activity.record,
+        user_id=user.id,
+        activity_type=ActivityType.COMPLAINT,
+        title="Submitted a complaint",
+        metadata={"complaint_id": str(complaint.id)},
     )
     return success_response(
         ComplaintResponse.model_validate(complaint), message="Complaint submitted."
@@ -262,7 +308,12 @@ async def list_complaints(
     responses=_NOT_FOUND,
 )
 async def create_refund(
-    payload: RefundCreate, user: ActiveUserDep, refunds: RefundServiceDep
+    payload: RefundCreate,
+    user: ActiveUserDep,
+    refunds: RefundServiceDep,
+    notifications: NotificationServiceDep,
+    activity: ActivityServiceDep,
+    background: BackgroundTasks,
 ) -> APIResponse[RefundResponse]:
     """Open a refund request for the caller."""
     refund = await refunds.request(
@@ -271,6 +322,21 @@ async def create_refund(
         reason=payload.reason,
         currency=payload.currency,
         ticket_id=payload.ticket_id,
+    )
+    background.add_task(
+        notifications.notify,
+        user_id=user.id,
+        type=NotificationType.REFUND_REQUESTED,
+        title="Refund request opened",
+        message=f"We are reviewing your request for {refund.currency} {refund.amount:,.2f}.",
+        metadata={"refund_id": str(refund.id), "ticket_id": str(refund.ticket_id)},
+    )
+    background.add_task(
+        activity.record,
+        user_id=user.id,
+        activity_type=ActivityType.REFUND,
+        title="Requested a refund",
+        metadata={"refund_id": str(refund.id), "amount": str(refund.amount)},
     )
     return success_response(RefundResponse.model_validate(refund), message="Refund request opened.")
 

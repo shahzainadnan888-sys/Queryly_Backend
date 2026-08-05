@@ -28,6 +28,7 @@ from app.core.startup import check_configuration, log_report
 from app.schemas.health import ServiceInfo
 from app.schemas.response import APIResponse
 from app.services.groq_service import close_groq, groq_service, init_groq
+from app.services.image_providers import close_image_providers
 from app.services.overpass_service import close_maps, init_maps, overpass_service
 from app.services.tavily_service import close_search, init_search, tavily_service
 from app.utils.response import success_response
@@ -200,6 +201,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # that half-completes leaves sockets open until the process is killed.
         log.info("Shutting down {}", config.APP_NAME)
         for name, close in (
+            ("images", close_image_providers),
             ("maps", close_maps),
             ("search", close_search),
             ("ai", close_groq),

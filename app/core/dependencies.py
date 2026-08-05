@@ -67,6 +67,7 @@ from app.repositories.support_repository import (
 from app.repositories.user_repository import UserRepository
 from app.repositories.visit_repository import VisitRepository
 from app.schemas.pagination import PaginationParams, SortOrder
+from app.services.activity_service import ActivityService
 from app.services.admin_service import AdminService
 from app.services.auth_service import AuthService
 from app.services.business_ranking_service import BusinessRankingService
@@ -79,6 +80,8 @@ from app.services.favorite_service import FavoriteService
 from app.services.geocoding_service import GeocodingService, ReverseGeocodingService
 from app.services.groq_service import GroqService, get_groq_service
 from app.services.health_service import HealthService
+from app.services.image_providers import ImageProviderRegistry, get_image_registry
+from app.services.image_service import ImageService
 from app.services.knowledge_service import CompanyService, FaqService
 from app.services.location_cache_service import LocationCacheService
 from app.services.location_service import LocationService
@@ -86,6 +89,7 @@ from app.services.message_service import MessageService
 from app.services.metrics_service import MetricsService, get_metrics_service
 from app.services.nearby_business_service import NearbyBusinessService
 from app.services.nominatim_service import NominatimService, get_nominatim_service
+from app.services.notification_service import NotificationService
 from app.services.overpass_service import OverpassService, get_overpass_service
 from app.services.place_intent_service import PlaceIntentService
 from app.services.prompts import SystemPromptBuilder, get_prompt_builder
@@ -106,6 +110,7 @@ from app.services.support_service import (
 )
 from app.services.tavily_service import TavilyService, get_tavily_service
 from app.services.token_service import TokenService
+from app.services.upload_service import UploadService
 from app.services.usage_service import UsageService
 from app.services.user_service import UserService
 from app.services.visit_service import VisitService
@@ -979,6 +984,61 @@ def get_support_orchestrator(
 
 SupportOrchestratorDep = Annotated[CustomerSupportOrchestrator, Depends(get_support_orchestrator)]
 """Classifies a support message and gathers the context its intent needs."""
+
+
+# ----------------------------------------------------------------------
+# Notifications, activity, uploads and images
+# ----------------------------------------------------------------------
+def get_notification_service(
+    notifications: NotificationRepositoryDep, cache: RedisDep, config: SettingsDep
+) -> NotificationService:
+    """Build the notification service for the current request."""
+    return NotificationService(notifications, cache=cache, config=config)
+
+
+NotificationServiceDep = Annotated[NotificationService, Depends(get_notification_service)]
+"""Writes and reads a user's notification feed."""
+
+
+def get_activity_service(activities: ActivityRepositoryDep, config: SettingsDep) -> ActivityService:
+    """Build the activity timeline service for the current request."""
+    return ActivityService(activities, config=config)
+
+
+ActivityServiceDep = Annotated[ActivityService, Depends(get_activity_service)]
+"""Records and reads what an account has done."""
+
+
+def get_upload_service(storage: FileStorageDep, config: SettingsDep) -> UploadService:
+    """Build the upload service for the current request."""
+    return UploadService(storage, config=config)
+
+
+UploadServiceDep = Annotated[UploadService, Depends(get_upload_service)]
+"""Validates uploads by their bytes and writes them to storage."""
+
+
+def get_image_provider_registry(config: SettingsDep) -> ImageProviderRegistry:
+    """Return the shared image-provider registry."""
+    return get_image_registry(config)
+
+
+ImageRegistryDep = Annotated[ImageProviderRegistry, Depends(get_image_provider_registry)]
+"""Resolves the configured image-generation provider."""
+
+
+def get_image_service(
+    images: GeneratedImageRepositoryDep,
+    registry: ImageRegistryDep,
+    uploads: UploadServiceDep,
+    config: SettingsDep,
+) -> ImageService:
+    """Build the image-generation service for the current request."""
+    return ImageService(images, registry=registry, uploads=uploads, config=config)
+
+
+ImageServiceDep = Annotated[ImageService, Depends(get_image_service)]
+"""Runs image-generation jobs and reads their history."""
 
 
 async def get_access_token_payload(

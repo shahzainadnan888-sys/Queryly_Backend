@@ -5,11 +5,17 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Path, Query, status
+from fastapi import APIRouter, BackgroundTasks, Path, Query, status
 
-from app.common.enums import VisitStatus
+from app.common.enums import ActivityType, NotificationType, VisitStatus
 from app.core.constants import Tags
-from app.core.dependencies import ActiveUserDep, PaginationDep, VisitServiceDep
+from app.core.dependencies import (
+    ActiveUserDep,
+    ActivityServiceDep,
+    NotificationServiceDep,
+    PaginationDep,
+    VisitServiceDep,
+)
 from app.models.visit import PropertyVisit
 from app.schemas.property import (
     PropertySummary,
@@ -84,7 +90,12 @@ def _to_response(visit: PropertyVisit) -> VisitResponse:
     responses=_BOOKING_ERRORS,
 )
 async def book_visit(
-    payload: VisitCreate, user: ActiveUserDep, visits: VisitServiceDep
+    payload: VisitCreate,
+    user: ActiveUserDep,
+    visits: VisitServiceDep,
+    notifications: NotificationServiceDep,
+    activity: ActivityServiceDep,
+    background: BackgroundTasks,
 ) -> APIResponse[VisitResponse]:
     """Book a viewing for the caller."""
     visit = await visits.schedule(
@@ -93,6 +104,22 @@ async def book_visit(
         visit_date=payload.visit_date,
         visit_time=payload.visit_time,
         notes=payload.notes,
+    )
+    background.add_task(
+        notifications.notify,
+        user_id=user.id,
+        type=NotificationType.PROPERTY_VISIT_SCHEDULED,
+        title="Visit booked",
+        message=f"Your viewing is confirmed for {visit.visit_date} at {visit.visit_time}.",
+        action_url=f"/visits/{visit.id}",
+        metadata={"visit_id": str(visit.id), "property_id": str(visit.property_id)},
+    )
+    background.add_task(
+        activity.record,
+        user_id=user.id,
+        activity_type=ActivityType.VISIT_SCHEDULED,
+        title="Booked a property visit",
+        metadata={"visit_id": str(visit.id), "property_id": str(visit.property_id)},
     )
     return success_response(_to_response(visit), message="Visit booked.")
 
@@ -198,11 +225,21 @@ async def cancel_visit(
     visit_id: VisitIdPath,
     user: ActiveUserDep,
     visits: VisitServiceDep,
+    notifications: NotificationServiceDep,
+    background: BackgroundTasks,
     payload: VisitCancel | None = None,
 ) -> APIResponse[VisitResponse]:
     """Cancel one of the caller's viewings."""
     visit = await visits.cancel(
         visit_id=visit_id, user_id=user.id, reason=payload.reason if payload else None
+    )
+    background.add_task(
+        notifications.notify,
+        user_id=user.id,
+        type=NotificationType.VISIT_CANCELLED,
+        title="Visit cancelled",
+        message=f"Your viewing on {visit.visit_date} has been cancelled.",
+        metadata={"visit_id": str(visit.id)},
     )
     return success_response(_to_response(visit), message="Visit cancelled.")
 

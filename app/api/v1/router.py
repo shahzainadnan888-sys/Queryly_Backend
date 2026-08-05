@@ -21,12 +21,14 @@ from app.api.v1.routes import (
     favorites,
     health,
     location,
+    notifications,
     properties,
     root,
     search,
     settings,
     support,
     system,
+    uploads,
     users,
     version,
     visits,
@@ -54,6 +56,8 @@ api_router.include_router(visits.router)
 api_router.include_router(support.router)
 api_router.include_router(company.router)
 
+api_router.include_router(notifications.router)
+api_router.include_router(uploads.router)
 api_router.include_router(settings.router)
 api_router.include_router(dashboard.router)
 api_router.include_router(admin.router)

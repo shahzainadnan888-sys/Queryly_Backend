@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, BackgroundTasks, status
 
 from app.core.constants import Tags
-from app.core.dependencies import ActiveUserDep, SettingsServiceDep
+from app.core.dependencies import (
+    ActiveUserDep,
+    ActivityServiceDep,
+    NotificationServiceDep,
+    SettingsServiceDep,
+)
 from app.schemas.response import APIResponse, ResponseSpec, error_responses
 from app.schemas.settings import (
     AppConfigResponse,
@@ -64,11 +69,30 @@ async def update_settings(
     payload: UpdateSettingsRequest,
     user: ActiveUserDep,
     settings: SettingsServiceDep,
+    notifications: NotificationServiceDep,
+    activity: ActivityServiceDep,
+    background: BackgroundTasks,
 ) -> APIResponse[SettingsResponse]:
     """Apply a partial preference update for the caller."""
     values, changed = await settings.update(
         user, payload.model_dump(exclude_unset=True, exclude_none=True)
     )
+    for notification_type, activity_type in settings.announcements(changed):
+        background.add_task(
+            notifications.notify,
+            user_id=user.id,
+            type=notification_type,
+            title="Appearance updated",
+            message="Your new look has been saved.",
+            action_url="/settings/appearance",
+        )
+        background.add_task(
+            activity.record,
+            user_id=user.id,
+            activity_type=activity_type,
+            title="Updated appearance settings",
+            metadata={"changed": changed},
+        )
     return success_response(
         SettingsResponse.model_validate(values),
         message=f"Updated {len(changed)} setting(s)." if changed else "No changes to apply.",

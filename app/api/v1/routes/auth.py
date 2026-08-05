@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, BackgroundTasks, status
 
+from app.common.enums import ActivityType, NotificationType
 from app.core.constants import Tags
 from app.core.dependencies import (
     ActiveUserDep,
+    ActivityServiceDep,
     AuthServiceDep,
     CredentialServiceDep,
     CurrentUserDep,
+    NotificationServiceDep,
     TokenPayloadDep,
     UserAgentDep,
 )
@@ -194,9 +197,30 @@ async def change_password(
     payload: ChangePasswordRequest,
     auth: AuthServiceDep,
     user: ActiveUserDep,
+    notifications: NotificationServiceDep,
+    activity: ActivityServiceDep,
+    background: BackgroundTasks,
 ) -> APIResponse[PasswordChangeResult]:
     """Replace the authenticated account's password."""
     revoked = await auth.change_password(user, payload)
+    background.add_task(
+        notifications.notify,
+        user_id=user.id,
+        type=NotificationType.PASSWORD_CHANGED,
+        title="Password changed",
+        message=(
+            "Your password was changed and other devices were signed out. "
+            "If this was not you, reset it immediately."
+        ),
+        action_url="/settings/security",
+    )
+    background.add_task(
+        activity.record,
+        user_id=user.id,
+        activity_type=ActivityType.PASSWORD_CHANGED,
+        title="Changed password",
+        metadata={"sessions_revoked": revoked},
+    )
     return success_response(
         PasswordChangeResult(
             detail="Password changed successfully. Other devices have been signed out.",
