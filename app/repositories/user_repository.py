@@ -386,22 +386,27 @@ class UserRepository(BaseRepository[User]):
         return await self.paginate(params, filters=filters)
 
     async def count_by_status(self) -> dict[str, int]:
-        """Return how many accounts are active, inactive and soft-deleted.
+        """Return how many accounts are active, verified and soft-deleted.
+
+        One query with filtered aggregates rather than four round trips: these
+        are read together on every administration dashboard load.
 
         Returns:
-            A mapping with the ``active``, ``inactive``, ``deleted`` and
-            ``total`` counters.
+            A mapping with the ``active``, ``inactive``, ``verified``,
+            ``deleted`` and ``total`` counters.
         """
         statement = select(
             func.count(User.id),
             func.count(User.id).filter(User.is_active.is_(True)),
+            func.count(User.id).filter(User.is_verified.is_(True)),
             func.count(User.id).filter(User.deleted_at.is_not(None)),
         )
-        total, active, deleted = (await self.session.execute(statement)).one()
+        total, active, verified, deleted = (await self.session.execute(statement)).one()
         return {
             "total": int(total),
             "active": int(active),
             "inactive": int(total) - int(active),
+            "verified": int(verified),
             "deleted": int(deleted),
         }
 

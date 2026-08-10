@@ -33,7 +33,6 @@ from app.schemas.auth import (
     AuthenticatedResponse,
     ChangePasswordRequest,
     CurrentUserResponse,
-    EmailVerificationIssued,
     ForgotPasswordRequest,
     LoginRequest,
     PasswordResetIssued,
@@ -287,9 +286,10 @@ class AuthService(BaseService):
         """Issue a password-reset token for a registered address.
 
         The response is identical whether or not the address is registered, so
-        the endpoint cannot be used to enumerate accounts. Outside production
-        the token is returned in the body, because no mail transport is wired
-        up yet; in production it is withheld.
+        the endpoint cannot be used to enumerate accounts. The link is mailed
+        on a background task; outside production the token is
+        also returned in the body so the flow can be completed without reading
+        a mailbox, and in production it is withheld.
 
         Args:
             payload: Validated reset request.
@@ -355,72 +355,6 @@ class AuthService(BaseService):
         revoked = await self.credentials.revoke_all_sessions(user.id)
         self.log.info("Reset the password of account {}", user.id)
         return revoked
-
-    # ------------------------------------------------------------------
-    # Email verification
-    # ------------------------------------------------------------------
-    async def request_email_verification(
-        self, user: User
-    ) -> tuple[EmailVerificationIssued, str | None]:
-        """Issue a link confirming the account's email address.
-
-        Returns the raw token alongside the response body rather than putting
-        it in one: the caller needs it to build the message, and production
-        withholds it from the wire.
-
-        Args:
-            user: Account to confirm.
-
-        Returns:
-            The outcome and the raw token, or ``None`` when already verified.
-        """
-        if user.is_verified:
-            return EmailVerificationIssued(
-                email_sent=False,
-                already_verified=True,
-                expires_in=0,
-                verification_token=None,
-            ), None
-
-        link = await self.credentials.issue_email_verification(user_id=user.id, email=user.email)
-        return EmailVerificationIssued(
-            email_sent=True,
-            already_verified=False,
-            expires_in=link.expires_in,
-            verification_token=None if self.settings.is_production else link.token,
-        ), link.token
-
-    async def verify_email(self, token: str) -> User:
-        """Confirm an email address from a mailed link.
-
-        Args:
-            token: The raw token from the link.
-
-        Returns:
-            The account, now verified.
-
-        Raises:
-            InvalidTokenError: If the link was never issued, or the address it
-                confirms is no longer the account's.
-            RevokedTokenError: If the link was already used or has expired.
-            UserNotFoundError: If the account no longer exists.
-        """
-        row = await self.credentials.consume_email_verification(token)
-        user = await self.users.get(row.user_id)
-
-        if user is None:
-            raise UserNotFoundError()
-        if user.email.strip().lower() != row.email:
-            # The address changed after the link was sent. Confirming the old
-            # one must not mark the new one as verified.
-            self.log.info("Verification link for a superseded address on account {}", user.id)
-            raise InvalidTokenError(
-                "This link confirms an address that is no longer on the account. Request a new one."
-            )
-
-        await self.users.set_verified(user, verified=True)
-        self.log.info("Verified the email address of account {}", user.id)
-        return user
 
     # ------------------------------------------------------------------
     # Lookups

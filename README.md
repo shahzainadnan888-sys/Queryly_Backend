@@ -24,6 +24,7 @@ and runtime metrics.
 | Auth           | JWT (PyJWT) + Argon2id (argon2-cffi)     |
 | AI             | Groq (official SDK), SSE streaming       |
 | Web search     | Tavily over httpx, Redis-cached          |
+| Email          | Mailjet (`mailjet-rest`, off the event loop), Jinja2 templates |
 | Observability  | In-process metrics, Redis-backed rate limiting |
 | Tooling        | ruff (lint + format), mypy, pytest, pre-commit, Docker |
 | Maps           | OpenStreetMap — Nominatim + Overpass, Redis-cached |
@@ -98,7 +99,7 @@ Email/password accounts with JWT bearer tokens. No OAuth or social sign-in.
 | `POST /api/v1/auth/login` | — | Sign in with email **or** username |
 | `POST /api/v1/auth/refresh` | — | Rotate a refresh token into a new pair |
 | `POST /api/v1/auth/logout` | Bearer | Revoke the access token (and refresh token, if sent) |
-| `POST /api/v1/auth/forgot-password` | — | Issue a single-use reset token |
+| `POST /api/v1/auth/forgot-password` | — | Issue a single-use reset token and mail the link |
 | `POST /api/v1/auth/reset-password` | — | Complete a reset |
 | `POST /api/v1/auth/change-password` | Bearer | Replace the password after re-authenticating |
 | `GET /api/v1/auth/me` | Bearer | The current account |
@@ -160,8 +161,22 @@ async def public(user: OptionalUserDep): ...     # personalised when signed in
 - **Nothing leaks**: digests never leave the repository layer, `Authorization`
   headers are redacted in logs, and passwords are carried as `SecretStr`.
 
-Not implemented in this milestone: email delivery (outside production the reset
-token is returned in the response body), rate limiting, and account lockout.
+**Registration mails a six-digit code.** Confirming it at
+`POST /api/v1/auth/verify-email/confirm` sets `is_verified` and sends the welcome
+message, once. Verification is **not a gate**: the token pair returned by
+`/auth/register` works immediately and sign-in is never blocked on an
+unconfirmed address — the flag records that the address behind an account is one
+its owner can read, and nothing more. The code is never in an API response, in
+any environment. Outside production the password-reset **link token** is
+returned in the response body so that flow can be completed without reading a
+mailbox; it is withheld in production.
+
+Rate limiting is enabled by default (see
+[Performance, caching and traffic management](#performance-caching-and-traffic-management)).
+
+Not implemented: account lockout after repeated failed sign-ins. One-time codes
+*are* capped — five wrong guesses destroy the code — but a password may still be
+guessed at until the request limiter intervenes.
 
 ## User management
 
@@ -185,7 +200,7 @@ Editable fields: `username`, `email`, `first_name`, `last_name`, `bio`,
 `country` (ISO 3166-1 alpha-2), `city`, `timezone` (validated against the IANA
 database), `language` (BCP 47), and the profile picture. A `PATCH` writes only
 the keys present in the body — omitting a field leaves it alone, sending `null`
-clears it — and changing the email address resets the account to unverified.
+clears it. The handle and the address must both be unused.
 
 The repository filters every update against an explicit editable-field set, so
 `is_superuser`, `is_active` and `hashed_password` are unreachable from a profile
@@ -225,6 +240,104 @@ Both are reversible and neither deletes a row:
 Closing requires the current password and `confirm: true`, so a stolen access
 token alone cannot destroy an account, and the caller's token is revoked
 immediately. Sign-in is refused for both states.
+
+## Email
+
+[Mailjet](https://www.mailjet.com) is the transport. Its SDK (`mailjet-rest`) is
+synchronous — `requests` underneath — so each send is handed to a worker thread
+rather than blocking the event loop for an HTTPS round trip. A Resend transport
+is kept alongside it behind the same contract; **the provider is chosen by what
+is configured**, Mailjet when it has a key pair, and there is no fallback from
+one to the other.
+
+| Piece | Where | Job |
+| ----- | ----- | --- |
+| `EmailService` | `app/services/email_service.py` | One method per message: render, record, send |
+| `EmailRenderer` | `app/services/email_renderer.py` | Template → HTML **and** plain text |
+| `email_transport` | `app/services/email_transport.py` | What a transport is, and which one is in use |
+| `MailjetClient` | `app/services/mailjet_client.py` | The transport, its retries and refusals |
+| `email_dispatcher` | `app/services/email_dispatcher.py` | Queue a send to run after the response |
+| `VerificationService` | `app/services/verification_service.py` | Issues and spends the codes that confirm an address |
+| `ReengagementService` | `app/services/reengagement_service.py` | The three campaigns and their guards |
+| `DeviceService` | `app/services/device_service.py` | Which devices an account has signed in from |
+
+Fourteen message types, each with a template under `app/templates/email/`:
+verification code, welcome, password reset, login alert, three booking messages,
+property enquiry, three support messages, and the three re-engagement campaigns.
+
+**Sending never raises.** Every message is a side effect of something the user
+has already done — the account exists, the booking is made. Losing that because
+a mail server was briefly unreachable would be the wrong trade, so a failure is
+recorded on the delivery log and swallowed.
+
+**Everything is queued.** Messages go out on `BackgroundTasks`, so no caller
+waits on the provider and a Mailjet outage is not a Queryly outage. Because a
+background task runs *after* the request-scoped session is closed, a queued
+message opens a session of its own — a task holding the request's service would
+write its log through a dead connection. A caller may name the record a message
+is about, and dispatch is then **idempotent** on it: raising a ticket mails its
+author and the support inbox exactly once each, however often the request is
+retried.
+
+**A 200 is not a delivery.** Mailjet's v3.1 API answers `200 OK` with a
+per-message status in the body, so a message refused for a bad address or an
+unvalidated sender arrives as HTTP success. The body is what decides, or the log
+would claim a message reached somebody it never reached.
+
+**A 4xx is never retried.** A rejected address or an unvalidated sender is
+rejected identically however often it is presented. Only timeouts, connection
+errors, `408`, `429` and `5xx` are retried, up to `EMAIL_MAX_ATTEMPTS`.
+
+Every attempt is written to `email_logs` *before* the provider is called, so a
+send that dies mid-flight leaves a record, along with which provider carried it.
+The message body is never stored — that would put every password-reset link and
+every verification code in the database in the clear. `skipped` (sending
+switched off) is kept out of the delivery rate, since configuration is not an
+outage. Read it at `GET /api/v1/admin/emails`.
+
+### One-time codes
+
+Six digits, ten minutes, five wrong guesses. Only the SHA-256 digest is stored
+and comparison is constant-time; reaching the attempt cap destroys the code
+rather than merely refusing the attempt. Two rate limits sit deliberately in two
+places: a 60-second resend cooldown in Redis, and an hourly cap counted in the
+database so it survives a cache flush — the limit that protects somebody's inbox
+must not be clearable by restarting Redis.
+
+### Re-engagement
+
+Three campaigns (`come_back`, `miss_you`, `weekly_digest`), run from
+`POST /api/v1/admin/emails/campaigns/{campaign}/run` or a scheduler. Three
+guards apply before anything is sent: the account wants email, nothing of the
+kind has gone out for a fortnight, and one run is capped so a misconfigured
+scheduler cannot mail the whole user base in a loop. Note that being **verified**
+is deliberately *not* among them — the campaigns will mail an unconfirmed
+address, which is worth knowing because repeatedly mailing addresses that bounce
+is how a sending domain earns a reputation problem.
+
+"Session end" is modelled as *absence* rather than a tab-close event — a browser
+cannot reliably report one — so `last_active_at` is stamped as the user works and
+a nudge is considered once they have been gone long enough.
+
+### Login alerts
+
+Only an unrecognised device raises one; an alert on every sign-in trains people
+to ignore it. The fingerprint digests the browser, the OS and the *network* —
+narrowed to the `/24` or `/48` — because a phone changing cell tower is not a new
+device. Devices are remembered for 90 days. When Redis is unavailable the
+sign-in is treated as familiar, since an outage is not evidence about the device.
+
+### Configuration
+
+`MAILJET_API_KEY` and `MAILJET_SECRET_KEY` select Mailjet; both halves are
+required, since the API authenticates with the pair. `MAILJET_FROM_EMAIL` must
+be an address **validated in the Mailjet account** — Mailjet refuses to send
+from anything else, and the client names that failure rather than passing the
+provider's bare message through. `SUPPORT_EMAIL` is both the address printed in
+every footer and the inbox new tickets are announced to.
+`EMAIL_ENABLED=false` renders and logs messages without calling the provider,
+which is what a local environment wants. Full variable list in
+[API.md](API.md#configuration) and `.env.example`.
 
 ## AI chat
 
@@ -598,6 +711,13 @@ business_search_cache      location_cache        (provider caches, no owner)
 | `favorites` | Bookmarks | Unique per `(user, type, external_id)` — which is what makes saving twice a refresh rather than a conflict; JSONB `metadata` with a GIN index |
 | `business_search_cache` | Provider responses | Addressed by `cache_key`, expires via `expires_at` |
 | `location_cache` | Geocoding results | Forward and reverse lookups keyed separately |
+| `email_logs` | One delivery attempt each | `email_type`, `status`, provider message id, attempt count; `payload` holds non-sensitive context only — **never** the body. `user_id` is `SET NULL` so the log outlives a closed account |
+| `ticket_replies` | Support conversation | `is_internal` notes are filtered in the query, never after it |
+
+The table above covers the core and email tables. The property catalogue,
+visits, support, notification, activity, image and settings tables arrived in
+later milestones; their shapes are documented through the schemas in
+[API.md](API.md#schema-appendix).
 
 Deleting a user removes their conversations, messages, history and favourites
 through `ON DELETE CASCADE` **and** the matching ORM cascade, so both bulk SQL
@@ -710,6 +830,13 @@ values matter operationally:
 
 Documentation routes (`/docs`, `/redoc`, `/openapi.json`) are disabled
 automatically when `APP_ENV=production`.
+
+Email delivery needs `MAILJET_API_KEY`, `MAILJET_SECRET_KEY`,
+`MAILJET_FROM_EMAIL` and `FRONTEND_URL` at minimum — the last because every link
+in every message is built from it, so it must be the address a user's browser
+can reach rather than the API's own origin. `EMAIL_ENABLED=false` switches
+delivery off without removing the credential. The full set is tabulated in
+[API.md](API.md#configuration).
 
 ## Middleware
 
@@ -944,6 +1071,27 @@ QUERYLY_DB_TESTS=1 uv run pytest              # everything
 QUERYLY_DB_TESTS=1 uv run pytest tests/test_users_api.py
 ```
 
+**No test ever sends an email.** `tests/test_email_units.py` drives the Mailjet
+transport against a stand-in for the vendor client, and the Resend transport
+through an `httpx` mock transport, so both retry policies and both error
+readings — including Mailjet's per-message failure inside a `200` — are
+exercised over the real code path without a socket. `tests/test_email_api.py`
+replaces the dispatcher's `deliver` with a recorder — which doubles as the
+assertion surface, since a test asks *what did this endpoint queue, to whom* —
+and stubs both transports' `send` as well, because the re-engagement campaigns
+send inline rather than through the dispatcher. A real credential in the
+environment therefore cannot turn a test run into an outbound mailing.
+
+Underneath both, `tests/conftest.py` neutralises the dispatcher's `deliver` for
+**every** test as a floor — several modules register accounts without thinking
+about email, and none of them should be able to reach a provider or fire a
+background task against a transaction the test is about to roll back. The
+module-level recorders patch the same name afterwards and win, so they still
+see everything.
+
+A verification code is read out of that recorder rather than out of an inbox,
+which is also the only place it exists: no endpoint returns one.
+
 ## Startup behaviour
 
 **Configuration is checked before anything connects.** A production deployment
@@ -986,3 +1134,19 @@ to shut down cleanly cannot strand the connections behind it.
   reduced to a single path segment.
 - Rate limits, per-account and per-address, bound both abuse and upstream
   spend; identical in-flight requests are rejected rather than executed twice.
+- **Reset tokens are stored as digests, never in the clear**, so a database read
+  is not equivalent to reading somebody's inbox, and the token never reaches a
+  log line or the delivery log. The one exception is deliberate: outside
+  production the reset token comes back in the response body so the flow can be
+  completed without a mailbox. It is withheld in production.
+- **Verification codes are stored as digests too**, and for a sharper reason: a
+  six-digit code has a million possibilities, so a readable column would be
+  equivalent to reading the user's inbox. The code is never logged, never
+  returned by an endpoint, and never written to the delivery log. Length is not
+  what makes it safe — the caps are: five wrong guesses burn it, six codes an
+  hour is the ceiling, and the confirm endpoint is authenticated so both are
+  anchored to one account.
+- **Verification is recorded, not enforced.** `is_verified` says whether the
+  address behind an account has been proven; nothing gates sign-in on it, and
+  the re-engagement campaigns do not filter on it. An unconfirmed address is
+  still mailed, which is worth weighing against sender reputation.

@@ -1,7 +1,7 @@
 """Bringing people back: the weekly digest and the two idle nudges.
 
 These are the only messages Queryly sends that nobody asked for, which makes
-restraint the whole design. Four guards, and a message goes out only if it
+restraint the whole design. Three guards, and a message goes out only if it
 passes all of them:
 
 1. **Preference.** The account has email updates switched on.
@@ -245,10 +245,6 @@ class ReengagementService(BaseService):
             .where(
                 User.is_active.is_(True),
                 User.deleted_at.is_(None),
-                # Never mail an unconfirmed address: it may not belong to the
-                # person who typed it, and doing so is how a sending domain
-                # gets blacklisted.
-                User.is_verified.is_(True),
             )
         )
         if idle_before is not None:

@@ -795,5 +795,6 @@ class TestAdministration:
 
         assert response.status_code == 200
         data = response.json()["data"]
-        assert set(data) == {"total", "active", "inactive", "deleted"}
+        assert set(data) == {"total", "active", "inactive", "verified", "deleted"}
         assert data["total"] >= 1
+        assert data["verified"] <= data["total"]

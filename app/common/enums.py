@@ -51,6 +51,12 @@ class ImageQuality(StrEnum):
 # ----------------------------------------------------------------------
 # Email
 # ----------------------------------------------------------------------
+class OtpPurpose(StrEnum):
+    """What presenting a one-time code authorises."""
+
+    EMAIL_VERIFICATION = "email_verification"
+
+
 class EmailType(StrEnum):
     """Which message a delivery attempt was for.
 
@@ -63,27 +69,21 @@ class EmailType(StrEnum):
     WELCOME = "welcome"
     # An email type, not a credential.
     PASSWORD_RESET = "password_reset"  # noqa: S105
-    EMAIL_CHANGE = "email_change"
-    # Sent to the address being moved *away* from. Without it, taking over an
-    # account and changing its address leaves the owner with no witness.
-    EMAIL_CHANGED_NOTICE = "email_changed_notice"
     LOGIN_ALERT = "login_alert"
     BOOKING_CONFIRMATION = "booking_confirmation"
     BOOKING_CANCELLED = "booking_cancelled"
     BOOKING_STATUS = "booking_status"
     CONTACT_OWNER = "contact_owner"
     SUPPORT_TICKET = "support_ticket"
+    #: The same ticket, announced to the support inbox rather than to the
+    #: customer. A separate type because it goes somewhere else and says
+    #: different things — and because "did support get told" is a question the
+    #: delivery log has to be able to answer on its own.
+    SUPPORT_TICKET_ADMIN = "support_ticket_admin"
     SUPPORT_REPLY = "support_reply"
     WEEKLY_RECOMMENDATIONS = "weekly_recommendations"
     COME_BACK = "come_back"
     MISS_YOU = "miss_you"
-
-
-class OtpPurpose(StrEnum):
-    """What presenting a one-time code authorises."""
-
-    EMAIL_VERIFICATION = "email_verification"
-    EMAIL_CHANGE = "email_change"
 
 
 class EmailStatus(StrEnum):

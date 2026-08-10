@@ -1,8 +1,12 @@
-"""Request and response schemas for verification codes, replies and enquiries.
+"""Schemas for verification codes, ticket replies, enquiries and the mail log.
 
 A code is never echoed back. ``OtpIssued`` reports only how long the code lasts
 and when another may be asked for — enough for a client to run a countdown,
 nothing an attacker who can see the response could use.
+
+The delivery log never carries a message body either, so nothing here exposes
+one: an agent debugging a delivery needs to know what was sent and whether it
+arrived, not to be able to read it.
 """
 
 from __future__ import annotations
@@ -13,10 +17,7 @@ from uuid import UUID
 from pydantic import Field, field_validator
 
 from app.common.enums import EmailStatus, EmailType, OtpPurpose
-from app.core.constants import (
-    OTP_LENGTH,
-    SUPPORT_TEXT_MAX_LENGTH,
-)
+from app.core.constants import OTP_LENGTH, SUPPORT_TEXT_MAX_LENGTH
 from app.schemas.common import BaseSchema, EntitySchema
 from app.schemas.fields import Email, FullName
 
@@ -73,25 +74,6 @@ class OtpIssued(BaseSchema):
             "successful response means the code was issued and queued, not "
             "that it has landed in the mailbox yet."
         ),
-    )
-
-
-class EmailChangeRequest(BaseSchema):
-    """The address an account wants to move to."""
-
-    model_config = BaseSchema.model_config | {
-        "json_schema_extra": {"example": {"new_email": "new.address@example.com"}}
-    }
-
-    new_email: Email = Field(description="Address to move the account to.")
-
-
-class EmailChangeStatus(BaseSchema):
-    """Where an address change has got to."""
-
-    current_email: str = Field(description="Address currently on the account.")
-    pending_email: str | None = Field(
-        default=None, description="Address awaiting confirmation, when one is."
     )
 
 
@@ -192,7 +174,7 @@ class EmailLogResponse(EntitySchema):
     status: EmailStatus = Field(description="How the attempt ended.")
     attempts: int = Field(description="How many times delivery was tried.")
     provider_message_id: str | None = Field(
-        default=None, description="Resend's identifier for the message, once accepted."
+        default=None, description="The provider's identifier for the message, once accepted."
     )
     error: str | None = Field(default=None, description="Why it failed, when it did.")
     sent_at: datetime | None = Field(default=None, description="When the transport accepted it.")
@@ -225,8 +207,6 @@ class CampaignRunResponse(BaseSchema):
 
 __all__ = [
     "CampaignRunResponse",
-    "EmailChangeRequest",
-    "EmailChangeStatus",
     "EmailLogResponse",
     "EmailStatistics",
     "EnquirySent",

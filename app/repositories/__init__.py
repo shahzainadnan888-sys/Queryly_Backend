@@ -5,12 +5,12 @@ from __future__ import annotations
 from app.repositories.auth_token_repository import (
     PasswordResetRepository,
     RefreshTokenRepository,
-    VerificationRepository,
 )
 from app.repositories.base import BaseRepository, Filters
 from app.repositories.business_search_repository import BusinessSearchRepository
 from app.repositories.cache import BaseCacheRepository
 from app.repositories.conversation_repository import ConversationRepository
+from app.repositories.email_repository import OneTimeCodeRepository
 from app.repositories.favorite_repository import FavoriteRepository
 from app.repositories.filters import (
     FilterCondition,
@@ -53,6 +53,7 @@ __all__ = [
     "LocationCacheRepository",
     "MessageRepository",
     "NotificationRepository",
+    "OneTimeCodeRepository",
     "PasswordResetRepository",
     "PropertyRepository",
     "RefreshTokenRepository",
@@ -61,7 +62,6 @@ __all__ = [
     "SupportTicketRepository",
     "UserRepository",
     "UserSettingsRepository",
-    "VerificationRepository",
     "VisitRepository",
     "apply_filters",
     "build_search_clause",

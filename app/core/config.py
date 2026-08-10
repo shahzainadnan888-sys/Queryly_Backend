@@ -72,7 +72,7 @@ class Settings(BaseSettings):
     PORT: int = 8000
 
     # ------------------------------------------------------------------
-    # Security (values are reserved for future authentication work)
+    # Security: signing keys, token lifetimes and origin policy
     # ------------------------------------------------------------------
     SECRET_KEY: str = Field(min_length=8)
     JWT_SECRET: str | None = None
@@ -122,7 +122,7 @@ class Settings(BaseSettings):
     LOG_TO_FILE: bool = True
 
     # ------------------------------------------------------------------
-    # External providers (wired in later milestones)
+    # External provider credentials and endpoints
     # ------------------------------------------------------------------
     GROQ_API_KEY: str | None = None
     #: Tavily credential. ``TAVILY_API_KEY`` is the name the provider itself
@@ -222,12 +222,28 @@ class Settings(BaseSettings):
     )
 
     # ------------------------------------------------------------------
-    # Email delivery (Resend)
+    # Email delivery
     #
-    # Resend is the only transport. Its REST API is called directly over
-    # httpx rather than through the official SDK, which is synchronous and
-    # would block the event loop on every send.
+    # Two transports are supported and the choice is made by what is
+    # configured rather than by a mode switch: Mailjet when it has a key pair,
+    # Resend otherwise. One provider per deployment — a fallback chain would
+    # mean a message silently going out from whichever sender happened to be
+    # reachable, and a recipient cannot tell those apart from a spoof.
     # ------------------------------------------------------------------
+    #: Mailjet credentials. Both halves are required: the API opens with basic
+    #: auth over the pair, so one without the other is the same as neither.
+    MAILJET_API_KEY: str | None = None
+    MAILJET_SECRET_KEY: str | None = None
+    #: Address every message is sent from. Mailjet refuses to send from an
+    #: address that has not been validated in the account, so this cannot be
+    #: pointed anywhere convenient.
+    MAILJET_FROM_EMAIL: str = "no-reply@queryly.pk"
+    MAILJET_FROM_NAME: str = "Queryly"
+    #: Send API version. ``v3.1`` is the current one and the only one whose
+    #: payload shape this client builds.
+    MAILJET_API_VERSION: str = "v3.1"
+    MAILJET_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0)
+
     RESEND_API_KEY: str | None = None
     RESEND_BASE_URL: str = "https://api.resend.com"
     #: Address every message is sent from. Resend's shared sandbox sender
@@ -243,9 +259,11 @@ class Settings(BaseSettings):
     EMAIL_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=10)
     EMAIL_RETRY_BACKOFF_SECONDS: float = Field(default=2.0, gt=0)
     #: Master switch. With it off, messages are rendered and logged but never
-    #: handed to Resend — what a test suite and a local environment want.
+    #: handed to a provider — what a test suite and a local environment want.
     EMAIL_ENABLED: bool = True
-    #: Support address printed in every footer.
+    #: Support address. Printed in every footer **and** the inbox every new
+    #: support ticket is announced to, so changing it re-points the admin
+    #: notification with it — which is the point of it being one setting.
     SUPPORT_EMAIL: str = "support@queryly.pk"
 
     # ------------------------------------------------------------------
@@ -454,6 +472,39 @@ class Settings(BaseSettings):
     def search_answer_model(self) -> str:
         """Model that writes the grounded answer."""
         return self.SEARCH_ANSWER_MODEL or self.GROQ_MODEL
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def mailjet_configured(self) -> bool:
+        """Whether both halves of the Mailjet credential are present."""
+        return bool(
+            self.MAILJET_API_KEY
+            and self.MAILJET_API_KEY.strip()
+            and self.MAILJET_SECRET_KEY
+            and self.MAILJET_SECRET_KEY.strip()
+        )
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def email_provider(self) -> str:
+        """Which transport carries the platform's mail.
+
+        Derived rather than declared, so a deployment cannot name a provider it
+        has no credential for. Mailjet wins when it is configured; Resend is
+        the fallback, and the answer is still ``resend`` when neither is — a
+        send with no credential is refused by the transport rather than here,
+        and the log should say which one refused it.
+        """
+        return "mailjet" if self.mailjet_configured else "resend"
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def email_enabled(self) -> bool:
+        """Whether a message can actually leave the process."""
+        return bool(
+            self.EMAIL_ENABLED
+            and (self.mailjet_configured or (self.RESEND_API_KEY and self.RESEND_API_KEY.strip()))
+        )
 
     @computed_field  # type: ignore[prop-decorator]
     @property

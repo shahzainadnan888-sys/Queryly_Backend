@@ -37,11 +37,7 @@ from app.utils.datetime_utils import utc_now
 if TYPE_CHECKING:
     from app.models.activity import Activity
     from app.models.ai_usage import AIUsage
-    from app.models.auth_token import (
-        EmailVerificationToken,
-        PasswordResetToken,
-        RefreshToken,
-    )
+    from app.models.auth_token import PasswordResetToken, RefreshToken
     from app.models.conversation import Conversation
     from app.models.email_log import EmailLog
     from app.models.favorite import Favorite
@@ -139,7 +135,12 @@ class User(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         nullable=False,
         default=False,
         server_default="false",
-        doc="Whether the email address has been confirmed.",
+        doc=(
+            "Whether the email address has been confirmed with a mailed code. "
+            "Deliberately **not** a precondition for signing in: an account is "
+            "usable the moment it is registered, and this records whether the "
+            "address behind it is real."
+        ),
     )
     role: Mapped[UserRole] = mapped_column(
         enum_column(UserRole, "user_role"),
@@ -186,16 +187,6 @@ class User(Base, UUIDPrimaryKeyMixin, TimestampMixin):
             "``last_login``: someone who signed in a month ago and has used "
             "the product every day since is not idle, and the re-engagement "
             "jobs read this rather than the sign-in time."
-        ),
-    )
-    pending_email: Mapped[str | None] = mapped_column(
-        String(EMAIL_MAX_LENGTH),
-        nullable=True,
-        default=None,
-        doc=(
-            "Address the user has asked to move to, not yet confirmed. The "
-            "live ``email`` is untouched until the code sent here is entered, "
-            "so a typo cannot lock somebody out of their own account."
         ),
     )
     last_latitude: Mapped[Decimal | None] = mapped_column(
@@ -273,12 +264,6 @@ class User(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         lazy="raise",
     )
     password_reset_tokens: Mapped[list[PasswordResetToken]] = relationship(
-        back_populates="user",
-        cascade="all, delete-orphan",
-        passive_deletes=True,
-        lazy="raise",
-    )
-    email_verification_tokens: Mapped[list[EmailVerificationToken]] = relationship(
         back_populates="user",
         cascade="all, delete-orphan",
         passive_deletes=True,

@@ -25,6 +25,7 @@ from app.core.dependencies import (
     NotificationServiceDep,
     PaginationDep,
     RefundServiceDep,
+    SettingsDep,
     TicketReplyServiceDep,
     TicketServiceDep,
     UserRepositoryDep,
@@ -45,6 +46,7 @@ from app.schemas.support import (
 )
 from app.services.email_dispatcher import Recipient
 from app.services.email_dispatcher import queue as queue_email
+from app.services.email_service import format_datetime
 from app.utils.response import paginated_response, success_response
 
 router = APIRouter(prefix="/support", tags=[Tags.SUPPORT.value])
@@ -116,7 +118,13 @@ async def list_faq_categories(faqs: FaqServiceDep) -> APIResponse[list[str]]:
         "Omit `priority` and it is derived from the category: a payment or "
         "refund problem opens at `high`, everything else at `normal`. A "
         "customer should not have to know to raise the priority on something "
-        "that is costing them money."
+        "that is costing them money.\n\n"
+        "**Two emails go out**, both on background tasks so neither delays "
+        "this response: an acknowledgement to the address on the account, "
+        "quoting the ticket and echoing the message back; and a notification "
+        "to the Queryly support inbox carrying the same ticket plus who "
+        "raised it and how to reach them. Each is dispatched at most once per "
+        "ticket — a retried request cannot produce a second copy."
     ),
     responses=_AUTH,
 )
@@ -126,6 +134,7 @@ async def create_ticket(
     tickets: TicketServiceDep,
     notifications: NotificationServiceDep,
     activity: ActivityServiceDep,
+    settings: SettingsDep,
     background: BackgroundTasks,
 ) -> APIResponse[TicketResponse]:
     """Raise a ticket for the caller."""
@@ -153,15 +162,45 @@ async def create_ticket(
         description=ticket.subject,
         metadata={"ticket_id": str(ticket.id)},
     )
+    # Formatted once and shared: the customer's copy and support's copy must
+    # describe the same ticket in the same words, and two call sites doing
+    # their own `.title()` is how that stops being true.
+    category = ticket.category.value.replace("_", " ").title()
+    status_label = ticket.status.value.replace("_", " ").title()
+    created_at = format_datetime(ticket.created_at, timezone_name=user.timezone)
+    dedupe_on = ("ticket_id", str(ticket.id))
+
     queue_email(
         background,
         EmailType.SUPPORT_TICKET,
         Recipient(email=user.email, name=user.first_name, user_id=user.id),
+        dedupe_on=dedupe_on,
         ticket_number=ticket.ticket_number,
         ticket_id=ticket.id,
         subject_line=ticket.subject,
-        category=ticket.category.value.replace("_", " ").title(),
-        status=ticket.status.value.replace("_", " ").title(),
+        category=category,
+        status=status_label,
+        message=ticket.description,
+        created_at=created_at,
+    )
+    queue_email(
+        background,
+        EmailType.SUPPORT_TICKET_ADMIN,
+        # No ``user_id``: this is addressed to the support inbox, and tagging
+        # it with the customer's account would put somebody else's mail in
+        # their delivery log.
+        Recipient(email=settings.SUPPORT_EMAIL, name="Queryly Support"),
+        dedupe_on=dedupe_on,
+        ticket_number=ticket.ticket_number,
+        ticket_id=ticket.id,
+        subject_line=ticket.subject,
+        category=category,
+        priority=ticket.priority.value.title(),
+        status=status_label,
+        message=ticket.description,
+        created_at=created_at,
+        user_name=user.display_name,
+        user_email=user.email,
     )
     return success_response(
         TicketResponse.model_validate(ticket),

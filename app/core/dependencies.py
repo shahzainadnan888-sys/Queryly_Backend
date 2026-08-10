@@ -42,7 +42,6 @@ from app.models.user import User
 from app.repositories.auth_token_repository import (
     PasswordResetRepository,
     RefreshTokenRepository,
-    VerificationRepository,
 )
 from app.repositories.base import BaseRepository
 from app.repositories.business_search_repository import BusinessSearchRepository
@@ -334,7 +333,6 @@ get_email_log_repository = repository_provider(EmailLogRepository)
 get_one_time_code_repository = repository_provider(OneTimeCodeRepository)
 get_refresh_token_repository = repository_provider(RefreshTokenRepository)
 get_password_reset_repository = repository_provider(PasswordResetRepository)
-get_verification_repository = repository_provider(VerificationRepository)
 
 PropertyRepositoryDep = Annotated[PropertyRepository, Depends(get_property_repository)]
 """Request-scoped property repository."""
@@ -382,9 +380,6 @@ PasswordResetRepositoryDep = Annotated[
 ]
 """Request-scoped password-reset repository."""
 
-VerificationRepositoryDep = Annotated[VerificationRepository, Depends(get_verification_repository)]
-"""Request-scoped email-verification repository."""
-
 
 # ----------------------------------------------------------------------
 # Authentication
@@ -417,14 +412,12 @@ TokenServiceDep = Annotated[TokenService, Depends(get_token_service)]
 def get_credential_service(
     refresh_tokens: RefreshTokenRepositoryDep,
     password_resets: PasswordResetRepositoryDep,
-    verifications: VerificationRepositoryDep,
     config: SettingsDep,
 ) -> CredentialService:
     """Build the durable credential service for the current request."""
     return CredentialService(
         refresh_tokens=refresh_tokens,
         password_resets=password_resets,
-        verifications=verifications,
         config=config,
     )
 

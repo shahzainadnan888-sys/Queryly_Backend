@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import ClassVar
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 
 from app.common.enums import EmailStatus, EmailType, OtpPurpose
 from app.core.security import hash_value
@@ -83,6 +83,37 @@ class EmailLogRepository(BaseRepository[EmailLog]):
             .limit(1)
         )
         return result.scalar_one_or_none()
+
+    async def exists_for_record(self, *, email_type: EmailType, key: str, value: str) -> bool:
+        """Whether one kind of message was already raised about one record.
+
+        Backs idempotent dispatch. A ticket created twice by a client that
+        retried a request it never saw the answer to must not mail its author
+        — or the support inbox — twice, and the delivery log is where that is
+        already recorded: every send writes its row *before* the transport is
+        called, so a duplicate is visible whatever became of the first attempt.
+
+        Failed rows count. A send that failed has been attempted, and retrying
+        it here would mean a provider outage turning into a second copy of
+        every message once it cleared.
+
+        Args:
+            email_type: Kind of message.
+            key: Payload field naming the record, e.g. ``"ticket_id"``.
+            value: The record's identifier, as it is stored.
+
+        Returns:
+            ``True`` when such a message has already been attempted.
+        """
+        result = await self.session.execute(
+            select(EmailLog.id)
+            .where(
+                EmailLog.email_type == email_type,
+                EmailLog.payload[key].astext == value,
+            )
+            .limit(1)
+        )
+        return result.scalar_one_or_none() is not None
 
     async def recipients_contacted_since(
         self, email_type: EmailType, since: datetime
@@ -170,7 +201,7 @@ class EmailLogRepository(BaseRepository[EmailLog]):
         Returns:
             The number of rows removed.
         """
-        statement = EmailLog.__table__.delete().where(EmailLog.created_at < cutoff)
+        statement = delete(EmailLog).where(EmailLog.created_at < cutoff)
         result = await self.session.execute(statement.execution_options(synchronize_session=False))
         return int(getattr(result, "rowcount", 0) or 0)
 
@@ -289,7 +320,7 @@ class OneTimeCodeRepository(BaseRepository[OneTimeCode]):
         Returns:
             The number of rows removed.
         """
-        statement = OneTimeCode.__table__.delete().where(OneTimeCode.expires_at <= utc_now())
+        statement = delete(OneTimeCode).where(OneTimeCode.expires_at <= utc_now())
         result = await self.session.execute(statement.execution_options(synchronize_session=False))
         return int(getattr(result, "rowcount", 0) or 0)
 

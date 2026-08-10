@@ -1,0 +1,42 @@
+{#
+  The acknowledgement a customer gets for raising a ticket.
+
+  Their own message is echoed back deliberately: someone who wrote a long
+  description into a web form has no other copy of it, and quoting it is how
+  they know the whole thing arrived. Autoescaping means it renders as text
+  whatever they typed into it.
+
+  Nothing internal appears here — no priority, no assignee, no queue. That is
+  what support_ticket_admin.html is for.
+#}
+{% extends "_base.html" %}
+{% import "_components.html" as ui %}
+
+{% block preheader %}We have your request. Ticket {{ ticket_number }} is open.{% endblock %}
+
+{% block content %}
+  {{ ui.heading("We have your request") }}
+  {{ ui.para("Hi " ~ (name or "there") ~ ", your message has been sent to our support team. They will connect with you as soon as possible.") }}
+
+  {{ ui.detail_table([
+    ("Ticket ID", ticket_number),
+    ("Subject", subject_line),
+    ("Category", category),
+    ("Status", status),
+    ("Created", created_at),
+  ]) }}
+
+  {{ ui.para("This is what you sent us:") }}
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
+         style="margin:0 0 22px 0;">
+    <tr>
+      <td class="panel" style="background-color:#f9fafb;border-left:3px solid #4f46e5;
+          border-radius:0 10px 10px 0;padding:14px 18px;font-size:14px;line-height:22px;
+          color:#475467;white-space:pre-wrap;">{{ message }}</td>
+    </tr>
+  </table>
+
+  {{ ui.button("View your ticket", ticket_url) }}
+  {{ ui.para("Quote " ~ ticket_number ~ " if you get in touch about this again — it lets us pick up exactly where this left off.") }}
+  {{ ui.signoff() }}
+{% endblock %}

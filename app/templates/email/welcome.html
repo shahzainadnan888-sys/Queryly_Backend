@@ -5,7 +5,7 @@
 
 {% block content %}
   {{ ui.heading("Welcome to Queryly 🎉") }}
-  {{ ui.para("Hi " ~ (name or "there") ~ ", your email is confirmed and your account is ready. Queryly helps you find a home and answers the questions that come up along the way.") }}
+  {{ ui.para("Hi " ~ (name or "there") ~ ", your email is confirmed and your account is ready. Queryly is an AI assistant that decides for itself when a question needs the live web or a real place on a map, and answers from what it finds.") }}
 
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 8px 0;">
     {% for icon, title, body in features %}
@@ -20,6 +20,6 @@
   </table>
 
   {{ ui.button("Open your dashboard", dashboard_url) }}
-  {{ ui.para("Not sure where to start? Ask the assistant something like “3 bedroom apartment in Lahore under 2 crore” and it will do the searching.") }}
+  {{ ui.para("Not sure where to start? Just ask it something — “3 bedroom apartment in Lahore under 2 crore”, or “good coffee near me” — and it will do the searching.") }}
   {{ ui.signoff() }}
 {% endblock %}

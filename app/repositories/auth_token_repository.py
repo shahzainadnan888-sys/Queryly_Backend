@@ -12,21 +12,15 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, ClassVar
 
-from sqlalchemy import Select, select, update
+from sqlalchemy import Select, delete, update
 
 from app.core.security import hash_value
-from app.models.auth_token import (
-    EmailVerificationToken,
-    PasswordResetToken,
-    RefreshToken,
-)
+from app.models.auth_token import PasswordResetToken, RefreshToken
 from app.repositories.base import BaseRepository
 from app.utils.datetime_utils import utc_now
 
 
-class _IssuedTokenRepository[ModelT: (RefreshToken, PasswordResetToken, EmailVerificationToken)](
-    BaseRepository[ModelT]
-):
+class _IssuedTokenRepository[ModelT: (RefreshToken, PasswordResetToken)](BaseRepository[ModelT]):
     """Behaviour shared by every credential table.
 
     Subclasses bind the model and name the column that marks a credential
@@ -100,7 +94,7 @@ class _IssuedTokenRepository[ModelT: (RefreshToken, PasswordResetToken, EmailVer
             The number of rows removed.
         """
         cutoff = before or utc_now()
-        statement = self.model.__table__.delete().where(self.model.expires_at <= cutoff)
+        statement = delete(self.model).where(self.model.expires_at <= cutoff)
         result = await self.session.execute(statement.execution_options(synchronize_session=False))
         return int(getattr(result, "rowcount", 0) or 0)
 
@@ -191,53 +185,7 @@ class PasswordResetRepository(_IssuedTokenRepository[PasswordResetToken]):
         return int(getattr(result, "rowcount", 0) or 0)
 
 
-class VerificationRepository(_IssuedTokenRepository[EmailVerificationToken]):
-    """Queries over outstanding email-verification links."""
-
-    model = EmailVerificationToken
-    spent_column: ClassVar[str] = "verified"
-    filterable_fields: ClassVar[set[str] | None] = {"user_id", "verified", "email", "expires_at"}
-
-    async def latest_for_user(self, user_id: uuid.UUID) -> EmailVerificationToken | None:
-        """Return the most recently issued link for an account, if any.
-
-        Args:
-            user_id: Account to inspect.
-
-        Returns:
-            The newest token, spent or not.
-        """
-        result = await self.session.execute(
-            select(EmailVerificationToken)
-            .where(EmailVerificationToken.user_id == user_id)
-            .order_by(EmailVerificationToken.created_at.desc())
-            .limit(1)
-        )
-        return result.scalar_one_or_none()
-
-    async def invalidate_outstanding(self, user_id: uuid.UUID) -> int:
-        """Spend every unused verification link an account holds.
-
-        Args:
-            user_id: Account whose links are cancelled.
-
-        Returns:
-            The number of links invalidated.
-        """
-        statement = (
-            update(EmailVerificationToken)
-            .where(
-                EmailVerificationToken.user_id == user_id,
-                EmailVerificationToken.verified.is_(False),
-            )
-            .values(verified=True, verified_at=utc_now())
-        )
-        result = await self.session.execute(statement.execution_options(synchronize_session=False))
-        return int(getattr(result, "rowcount", 0) or 0)
-
-
 __all__ = [
     "PasswordResetRepository",
     "RefreshTokenRepository",
-    "VerificationRepository",
 ]

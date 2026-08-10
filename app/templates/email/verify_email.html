@@ -1,18 +1,13 @@
 {% extends "_base.html" %}
 {% import "_components.html" as ui %}
 
-{% block preheader %}Your Queryly verification code is {{ code }}. It expires in {{ expires_minutes }} minutes.{% endblock %}
+{% block preheader %}Your Queryly verification code expires in {{ expires_minutes }} minutes.{% endblock %}
 
 {% block content %}
-  {{ ui.heading("Verify your email") }}
-  {{ ui.para("Welcome to Queryly" ~ (", " ~ name if name else "") ~ ". Enter the code below to finish setting up your account.") }}
+  {{ ui.heading("Verify your Queryly account") }}
+  {{ ui.para("Welcome to Queryly" ~ (", " ~ name if name else "") ~ ". Enter the code below to confirm this email address and finish setting up your account.") }}
   {{ ui.otp_block(code, expires_minutes) }}
-  {% if verify_url %}
-    {{ ui.para("Reading this on the device you signed up on? Use the button instead — it does the same thing without the typing.") }}
-    {{ ui.button("Verify my email", verify_url) }}
-    {{ ui.fallback_link(verify_url) }}
-  {% endif %}
   {{ ui.notice("For your security, never share this code. Queryly will never ask you for it by phone, chat or email.", "warning") }}
-  {{ ui.para("If you did not create a Queryly account, you can safely ignore this message — nothing will happen without the code.") }}
+  {{ ui.para("If you did not create a Queryly account, you can safely ignore this message — nothing happens without the code.") }}
   {{ ui.signoff() }}
 {% endblock %}

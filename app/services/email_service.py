@@ -1,8 +1,9 @@
 """Composing, sending and recording every message Queryly sends.
 
 One function per message. Each renders its template, records the attempt and
-hands the result to Resend — so a caller names *what happened* ("a booking was
-confirmed") and never a template, a subject line or a transport.
+hands the result to the configured transport — so a caller names *what
+happened* ("a booking was confirmed") and never a template, a subject line or a
+provider.
 
 **Sending never raises.** Every one of these is a side effect of something the
 user has already done: the account exists, the booking is made, the ticket is
@@ -22,6 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
+from urllib.parse import quote
 
 from app.common.enums import (
     OPTIONAL_EMAIL_TYPES,
@@ -34,22 +36,23 @@ from app.models.email_log import EmailLog
 from app.repositories.email_repository import EmailLogRepository
 from app.services.base import BaseService
 from app.services.email_renderer import EmailRenderer, get_email_renderer
-from app.services.resend_client import ResendClient, get_resend_client
+from app.services.email_transport import EmailTransport, get_email_transport
 
 #: Subject lines, in one place so the wording is not scattered across the
 #: service and cannot drift between the send and the log.
 SUBJECTS: dict[EmailType, str] = {
-    EmailType.VERIFICATION_OTP: "Verify your Queryly Account",
-    EmailType.WELCOME: "Welcome to Queryly 🎉",
+    EmailType.VERIFICATION_OTP: "Verify your Queryly account",
+    EmailType.WELCOME: "Welcome to Queryly",
     EmailType.PASSWORD_RESET: "Reset Your Queryly Password",
-    EmailType.EMAIL_CHANGE: "Confirm your new Queryly email",
-    EmailType.EMAIL_CHANGED_NOTICE: "The email on your Queryly account was changed",
     EmailType.LOGIN_ALERT: "New sign-in to your Queryly account",
     EmailType.BOOKING_CONFIRMATION: "Your Property Booking is Confirmed",
     EmailType.BOOKING_CANCELLED: "Your property booking was cancelled",
     EmailType.BOOKING_STATUS: "Update on your property booking",
     EmailType.CONTACT_OWNER: "New enquiry about your property",
-    EmailType.SUPPORT_TICKET: "We have your support request",
+    EmailType.SUPPORT_TICKET: "Your Queryly support ticket has been received",
+    #: The reference is appended per send; this is what is recorded when a
+    #: caller does not supply one.
+    EmailType.SUPPORT_TICKET_ADMIN: "New Queryly Support Ticket",
     EmailType.SUPPORT_REPLY: "Queryly support has replied",
     EmailType.WEEKLY_RECOMMENDATIONS: "New properties picked for you",
     EmailType.COME_BACK: "Come Back Soon 👋",
@@ -61,26 +64,44 @@ TEMPLATES: dict[EmailType, str] = {
     EmailType.VERIFICATION_OTP: "verify_email.html",
     EmailType.WELCOME: "welcome.html",
     EmailType.PASSWORD_RESET: "password_reset.html",
-    EmailType.EMAIL_CHANGE: "email_changed.html",
-    EmailType.EMAIL_CHANGED_NOTICE: "email_change_notice.html",
     EmailType.LOGIN_ALERT: "login_alert.html",
     EmailType.BOOKING_CONFIRMATION: "booking_confirmation.html",
     EmailType.BOOKING_CANCELLED: "booking_cancelled.html",
     EmailType.BOOKING_STATUS: "booking_status.html",
     EmailType.CONTACT_OWNER: "contact_owner.html",
-    EmailType.SUPPORT_TICKET: "support_reply.html",
+    EmailType.SUPPORT_TICKET: "support_ticket_created.html",
+    EmailType.SUPPORT_TICKET_ADMIN: "support_ticket_admin.html",
     EmailType.SUPPORT_REPLY: "support_reply.html",
     EmailType.WEEKLY_RECOMMENDATIONS: "weekly_recommendation.html",
     EmailType.COME_BACK: "come_back.html",
     EmailType.MISS_YOU: "come_back.html",
 }
 
-#: What the welcome message lists.
-_WELCOME_FEATURES: tuple[tuple[str, str, str], ...] = (
-    ("🔎", "Search properties", "Filter by city, budget and bedrooms across six cities."),
-    ("💬", "Ask the assistant", "Describe what you want in plain English and it will find it."),
-    ("📅", "Book a viewing", "Pick a slot and an agent meets you at the property."),
-    ("⭐", "Save favourites", "Keep the places worth a second look in one list."),
+
+#: What the welcome message says Queryly does, as ``(icon, title, body)``. Here
+#: rather than in the template because it is copy about the product, and the
+#: template's job is layout.
+WELCOME_FEATURES: tuple[tuple[str, str, str], ...] = (
+    (
+        "💬",
+        "Ask in plain language",
+        "Describe what you are after and the assistant works out the rest.",
+    ),
+    (
+        "🌐",
+        "Answers from the live web",
+        "It searches when a question needs something newer than it knows.",
+    ),
+    (
+        "📍",
+        "Real places, on a real map",
+        "Find what is nearby, with directions and opening details.",
+    ),
+    (
+        "🏠",
+        "Property search built in",
+        "Browse listings, save the good ones and book a viewing.",
+    ),
 )
 
 
@@ -109,7 +130,7 @@ class EmailService(BaseService):
         self,
         logs: EmailLogRepository,
         *,
-        client: ResendClient | None = None,
+        client: EmailTransport | None = None,
         renderer: EmailRenderer | None = None,
         config: Settings | None = None,
     ) -> None:
@@ -117,35 +138,28 @@ class EmailService(BaseService):
 
         Args:
             logs: Repository recording every attempt.
-            client: Transport. Defaults to the shared Resend client.
+            client: Transport. Defaults to the one the configured provider
+                selects — Mailjet when it has credentials, Resend otherwise.
             renderer: Template renderer. Defaults to the shared one.
             config: Settings instance. Defaults to the global singleton.
         """
         super().__init__(session=logs.session, config=config)
         self.logs = logs
-        self.client = client or get_resend_client(config)
+        self.client = client or get_email_transport(config)
         self.renderer = renderer or get_email_renderer(config)
 
     # ------------------------------------------------------------------
     # Account lifecycle
     # ------------------------------------------------------------------
-    async def send_verification_otp(
-        self, recipient: Recipient, *, code: str, verify_url: str | None = None
-    ) -> EmailLog:
-        """Send the code that confirms a new account's address.
-
-        Carries a link as well as a code when one is supplied. Somebody who
-        signed up on the device they read mail on should not have to copy six
-        digits between two windows; somebody who signed up on a laptop and
-        reads mail on a phone cannot follow a link usefully, and types the
-        code. One message serves both rather than sending two.
+    async def send_verification_otp(self, recipient: Recipient, *, code: str) -> EmailLog:
+        """Send the six-digit code that confirms an email address.
 
         Args:
             recipient: Who to send it to.
-            code: The plain code. It is rendered into the message and **never**
-                written to the log.
-            verify_url: Link completing the same verification, when one has
-                been issued.
+            code: The code. It reaches the template and nothing else — not the
+                log row, not the metadata, not a log line. The whole point of
+                storing only its digest would be lost if it were written down
+                on the way past.
 
         Returns:
             The delivery record.
@@ -154,18 +168,17 @@ class EmailService(BaseService):
             EmailType.VERIFICATION_OTP,
             recipient,
             context={
+                "name": recipient.name,
                 "code": code,
                 "expires_minutes": OTP_TTL_MINUTES,
-                "name": recipient.name,
-                "verify_url": verify_url,
             },
         )
 
     async def send_welcome_email(self, recipient: Recipient) -> EmailLog:
-        """Welcome a user whose address has just been confirmed.
+        """Welcome an account whose address has just been confirmed.
 
         Args:
-            recipient: Who to send it to.
+            recipient: Who to welcome.
 
         Returns:
             The delivery record.
@@ -175,7 +188,7 @@ class EmailService(BaseService):
             recipient,
             context={
                 "name": recipient.name,
-                "features": _WELCOME_FEATURES,
+                "features": WELCOME_FEATURES,
                 "dashboard_url": self._url("/dashboard"),
             },
         )
@@ -197,63 +210,6 @@ class EmailService(BaseService):
                 "name": recipient.name,
                 "reset_url": self._url(f"/reset-password?token={token}"),
                 "expires_minutes": PASSWORD_RESET_TTL_MINUTES,
-            },
-        )
-
-    async def send_email_change_verification(
-        self, recipient: Recipient, *, code: str, current_email: str
-    ) -> EmailLog:
-        """Send the code confirming a new address.
-
-        Addressed to the **new** address: confirming an address means proving
-        the person asking can read mail sent to it.
-
-        Args:
-            recipient: The new address.
-            code: The plain code.
-            current_email: The address currently on the account.
-
-        Returns:
-            The delivery record.
-        """
-        return await self._dispatch(
-            EmailType.EMAIL_CHANGE,
-            recipient,
-            context={
-                "name": recipient.name,
-                "code": code,
-                "expires_minutes": OTP_TTL_MINUTES,
-                "current_email": current_email,
-                "new_email": recipient.email,
-            },
-        )
-
-    async def send_email_change_notice(self, recipient: Recipient, *, new_email: str) -> EmailLog:
-        """Tell an address it is no longer the one on an account.
-
-        Sent to the **old** address, after the change has gone through.
-        Otherwise somebody who takes over an account can move it to an address
-        of their own and the owner never finds out — the mailbox they would
-        have been warned on is the one that stops receiving anything.
-
-        Args:
-            recipient: The address being moved away from.
-            new_email: The address the account moved to, already masked.
-
-        Returns:
-            The delivery record.
-        """
-        return await self._dispatch(
-            EmailType.EMAIL_CHANGED_NOTICE,
-            recipient,
-            context={
-                "name": recipient.name,
-                "previous_email": recipient.email,
-                "new_email": new_email,
-                # ``support_email`` is a shared template variable, supplied by
-                # the renderer to every message. Passing it again here is a
-                # duplicate-keyword TypeError, not an override.
-                "security_url": self._url("/settings/security"),
             },
         )
 
@@ -487,7 +443,7 @@ class EmailService(BaseService):
             metadata={"property_id": str(property_id)},
         )
 
-    async def send_support_ticket_created(
+    async def send_support_ticket_confirmation(
         self,
         recipient: Recipient,
         *,
@@ -496,8 +452,10 @@ class EmailService(BaseService):
         subject_line: str,
         category: str,
         status: str,
+        message: str,
+        created_at: str,
     ) -> EmailLog:
-        """Acknowledge a newly raised support ticket.
+        """Acknowledge a newly raised support ticket to the person who raised it.
 
         Args:
             recipient: Who raised it.
@@ -506,6 +464,9 @@ class EmailService(BaseService):
             subject_line: The ticket's subject.
             category: Its category, already formatted.
             status: Its status, already formatted.
+            message: What the customer wrote, echoed back so they know the
+                whole thing arrived.
+            created_at: When it was raised, already formatted for a human.
 
         Returns:
             The delivery record.
@@ -515,20 +476,75 @@ class EmailService(BaseService):
             recipient,
             context={
                 "name": recipient.name,
-                "headline": "We have your request",
-                "intro": (
-                    "thanks for getting in touch. Your ticket is open and an "
-                    "agent will pick it up shortly."
-                ),
-                "preview": f"Your support ticket {ticket_number} is open.",
                 "ticket_number": ticket_number,
                 "subject_line": subject_line,
                 "category": category,
                 "status": status,
-                "reply_body": None,
-                "reply_author": None,
+                "message": message,
+                "created_at": created_at,
                 "ticket_url": self._url(f"/support/tickets/{ticket_id}"),
             },
+            metadata={"ticket_id": str(ticket_id), "ticket_number": ticket_number},
+        )
+
+    async def send_support_ticket_notification_to_admin(
+        self,
+        recipient: Recipient,
+        *,
+        ticket_number: str,
+        ticket_id: uuid.UUID,
+        subject_line: str,
+        category: str,
+        priority: str,
+        status: str,
+        message: str,
+        created_at: str,
+        user_name: str,
+        user_email: str,
+    ) -> EmailLog:
+        """Tell the support inbox a ticket was raised.
+
+        Addressed through ``recipient`` rather than read from settings here, so
+        that the one caller who decides where support mail goes is the one that
+        also decides whether to send it at all.
+
+        Args:
+            recipient: The support inbox.
+            ticket_number: Reference to quote.
+            ticket_id: Identifier the link points at.
+            subject_line: The ticket's subject.
+            category: Its category, already formatted.
+            priority: Its priority, already formatted.
+            status: Its status, already formatted.
+            message: What the customer wrote, in full.
+            created_at: When it was raised, already formatted for a human.
+            user_name: Who raised it.
+            user_email: Their registered address, so an agent can reply.
+
+        Returns:
+            The delivery record.
+        """
+        reply_subject = quote(f"Re: [{ticket_number}] {subject_line}")
+        return await self._dispatch(
+            EmailType.SUPPORT_TICKET_ADMIN,
+            recipient,
+            subject=f"New Queryly Support Ticket — {ticket_number}",
+            context={
+                "ticket_number": ticket_number,
+                "subject_line": subject_line,
+                "category": category,
+                "priority": priority,
+                "status": status,
+                "message": message,
+                "created_at": created_at,
+                "user_name": user_name,
+                "user_email": user_email,
+                "reply_url": f"mailto:{user_email}?subject={reply_subject}",
+            },
+            # An agent replying from their own client is answering the
+            # customer, so replies go to the customer rather than back into
+            # the support inbox this was sent to.
+            reply_to=user_email,
             metadata={"ticket_id": str(ticket_id), "ticket_number": ticket_number},
         )
 
@@ -593,19 +609,32 @@ class EmailService(BaseService):
         Args:
             recipient: Who to send it to.
             sections: Groups of listings, each ``{"title": str, "items": [...]}``.
+                A section missing its ``items``, or carrying an empty one, is
+                dropped rather than raising: this is the only message built
+                from a caller-supplied structure, and a malformed one must not
+                escape as an exception. Every other send here is a side effect
+                of something the user has already done, and the guarantee that
+                sending cannot fail the caller has to hold for this one too.
             city: City the digest is focused on, when there is one.
 
         Returns:
             The delivery record.
         """
+        populated = [
+            {"title": section.get("title") or "", "items": list(section.get("items") or ())}
+            for section in sections
+            if isinstance(section, dict)
+        ]
+        populated = [section for section in populated if section["items"]]
+
         return await self._dispatch(
             EmailType.WEEKLY_RECOMMENDATIONS,
             recipient,
             context={
                 "name": recipient.name,
-                "sections": sections,
+                "sections": populated,
                 "city": city,
-                "properties": [item for section in sections for item in section["items"]],
+                "properties": [item for section in populated for item in section["items"]],
                 "browse_url": self._url("/properties"),
             },
         )
@@ -677,6 +706,8 @@ class EmailService(BaseService):
         *,
         context: dict[str, Any],
         metadata: dict[str, Any] | None = None,
+        subject: str | None = None,
+        reply_to: str | None = None,
     ) -> EmailLog:
         """Render, record and send one message.
 
@@ -690,11 +721,16 @@ class EmailService(BaseService):
             context: Template variables.
             metadata: Non-sensitive context for the log. The body, the code and
                 the token are deliberately never included.
+            subject: Subject line, overriding the one in :data:`SUBJECTS`. For
+                the few messages that carry a reference in the subject; the
+                recorded subject is whichever was actually sent.
+            reply_to: Address replies should go to, overriding the transport's
+                default.
 
         Returns:
             The delivery record, whatever the outcome.
         """
-        subject = SUBJECTS[email_type]
+        subject = subject or SUBJECTS[email_type]
         template = TEMPLATES[email_type]
         is_optional = email_type in OPTIONAL_EMAIL_TYPES
 
@@ -704,6 +740,7 @@ class EmailService(BaseService):
             recipient=recipient.email,
             subject=subject,
             status=EmailStatus.PENDING,
+            provider=self.settings.email_provider,
             payload={"template": template, **(metadata or {})},
         )
 
@@ -726,6 +763,7 @@ class EmailService(BaseService):
             subject=subject,
             html=message.html,
             text=message.text,
+            reply_to=reply_to,
             tags={"email_type": email_type.value},
         )
 
@@ -785,6 +823,7 @@ def format_datetime(value: datetime, *, timezone_name: str = "UTC") -> str:
 __all__ = [
     "SUBJECTS",
     "TEMPLATES",
+    "WELCOME_FEATURES",
     "EmailService",
     "Recipient",
     "format_datetime",

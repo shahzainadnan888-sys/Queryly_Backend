@@ -118,16 +118,14 @@ WWW_AUTHENTICATE_BEARER: Final[str] = 'Bearer realm="queryly"'
 REVOKED_TOKEN_NAMESPACE: Final[str] = "auth:revoked"  # noqa: S105
 RESET_TOKEN_NAMESPACE: Final[str] = "auth:reset"  # noqa: S105
 
-#: Length of the opaque, single-use tokens mailed for a password reset or an
-#: email verification, in bytes of entropy before URL-safe encoding.
+#: Length of the opaque, single-use token mailed for a password reset, in bytes
+#: of entropy before URL-safe encoding.
 OPAQUE_TOKEN_BYTES: Final[int] = 32
 #: Column width holding the SHA-256 digest of an opaque or refresh token. The
 #: raw token is never stored, so this is always a fixed-width hex digest.
 TOKEN_HASH_LENGTH: Final[int] = 64
 #: How long a mailed password-reset link stays usable.
 PASSWORD_RESET_TTL_MINUTES: Final[int] = 30
-#: How long an email-verification link stays usable.
-EMAIL_VERIFICATION_TTL_HOURS: Final[int] = 48
 #: Column width holding a recorded ``User-Agent``. Real ones rarely exceed 256
 #: characters; anything longer is truncated rather than rejected.
 USER_AGENT_MAX_LENGTH: Final[int] = 400

@@ -8,11 +8,7 @@ from __future__ import annotations
 
 from app.models.activity import Activity
 from app.models.ai_usage import AIUsage
-from app.models.auth_token import (
-    EmailVerificationToken,
-    PasswordResetToken,
-    RefreshToken,
-)
+from app.models.auth_token import PasswordResetToken, RefreshToken
 from app.models.base import Base, SoftDeleteMixin, TimestampMixin, UUIDPrimaryKeyMixin
 from app.models.business_search import BusinessSearch
 from app.models.conversation import Conversation
@@ -48,7 +44,6 @@ __all__ = [
     "Conversation",
     "CoordinatesMixin",
     "EmailLog",
-    "EmailVerificationToken",
     "Favorite",
     "GeneratedImage",
     "LocationCache",

@@ -44,6 +44,32 @@ class StubHealthService(HealthService):
         )
 
 
+@pytest.fixture(autouse=True)
+def no_outbound_email(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stop any test from queuing a message for real delivery.
+
+    ``queue`` resolves ``deliver`` from the dispatcher's module globals when it
+    runs, so replacing it there covers every route without each test module
+    having to know which endpoints send mail.
+
+    This is a floor, not a fixture to assert against: it is applied before the
+    module-level recorders, which patch the same name afterwards and therefore
+    win. What it guarantees is that a module which never thought about email —
+    and there are several that register accounts — cannot reach a provider, and
+    cannot fire a background task against a transaction the test is about to
+    roll back.
+
+    The transports themselves are deliberately left alone: the unit tests drive
+    them against mock transports on purpose, and blanking their ``send`` here
+    would remove the thing those tests exist to exercise.
+    """
+
+    async def drop(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr("app.services.email_dispatcher.deliver", drop)
+
+
 @pytest.fixture(scope="session")
 def settings() -> Settings:
     """Return the settings singleton used by the test suite."""

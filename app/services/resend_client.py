@@ -15,7 +15,6 @@ connection errors, 429 and 5xx are worth a second attempt.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
 from typing import Any, Final
 
 import httpx
@@ -23,6 +22,7 @@ import httpx
 from app.core.config import Settings, settings
 from app.core.http import build_client
 from app.core.logging import get_logger
+from app.services.email_transport import SendOutcome
 
 log = get_logger(__name__)
 
@@ -34,27 +34,6 @@ _RETRYABLE_STATUSES: Final[frozenset[int]] = frozenset({408, 429, 500, 502, 503,
 #: own address; every other recipient is refused with a 403. Recognised here so
 #: the failure can be explained rather than merely reported.
 _SANDBOX_SENDER: Final[str] = "onboarding@resend.dev"
-
-
-@dataclass(frozen=True, slots=True)
-class SendOutcome:
-    """What became of one delivery attempt.
-
-    Attributes:
-        delivered: Whether Resend accepted the message.
-        message_id: Identifier Resend returned, when it accepted.
-        attempts: How many attempts were made.
-        error: Why it failed, when it did.
-        retryable: Whether a later attempt could plausibly succeed. ``False``
-            for a rejected address or an unverified domain — the caller should
-            record the failure rather than schedule a retry.
-    """
-
-    delivered: bool
-    message_id: str | None = None
-    attempts: int = 0
-    error: str | None = None
-    retryable: bool = False
 
 
 class ResendClient:

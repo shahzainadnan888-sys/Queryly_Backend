@@ -134,7 +134,9 @@ class PasswordResetIssued(BaseSchema):
 
     The same body is returned whether or not the address is registered, so the
     endpoint cannot be used to discover accounts. ``reset_token`` is populated
-    only outside production, where no mail transport is wired up yet.
+    only outside production, so the flow can be completed without reading a
+    mailbox; in production the token exists only in the message Resend
+    delivers.
     """
 
     email_sent: bool = Field(
@@ -145,30 +147,6 @@ class PasswordResetIssued(BaseSchema):
         default=None,
         description="The reset token itself; returned only in non-production environments.",
     )
-
-
-class EmailVerificationIssued(BaseSchema):
-    """Outcome of asking for an email-verification link.
-
-    ``verification_token`` is populated only outside production, where no mail
-    transport is wired up yet.
-    """
-
-    email_sent: bool = Field(description="Whether a link was sent.")
-    already_verified: bool = Field(
-        description="`true` when the address was already confirmed and nothing was sent."
-    )
-    expires_in: int = Field(ge=0, description="Link lifetime in seconds.")
-    verification_token: str | None = Field(
-        default=None,
-        description="The token itself; returned only in non-production environments.",
-    )
-
-
-class VerifyEmailRequest(BaseSchema):
-    """Payload accepted when completing email verification."""
-
-    token: str = Field(min_length=1, description="Token from the verification link.")
 
 
 class PasswordChangeResult(BaseSchema):
@@ -205,7 +183,6 @@ __all__ = [
     "AuthenticatedResponse",
     "ChangePasswordRequest",
     "CurrentUserResponse",
-    "EmailVerificationIssued",
     "ForgotPasswordRequest",
     "LoginRequest",
     "LogoutRequest",
@@ -217,5 +194,4 @@ __all__ = [
     "ResetPasswordRequest",
     "SessionResponse",
     "TokenResponse",
-    "VerifyEmailRequest",
 ]

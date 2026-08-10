@@ -11,9 +11,9 @@ account, so their revocation state must survive a cache flush — a `FLUSHALL`
 that silently un-revokes every session a user signed out of is a security
 failure, not a cache miss.
 
-**Why opaque tokens for reset and verification.** These are single-use and are
-consumed by presenting them, so there is nothing a signed claim buys: the row
-has to be read either way to check it has not already been spent. An opaque
+**Why an opaque token for a password reset.** It is single-use and is
+consumed by presenting it, so there is nothing a signed claim buys: the row has
+to be read either way to check it has not already been spent. An opaque
 random string cannot be decoded, cannot leak a user id if it ends up in a
 server log or a referrer header, and is invalidated by deleting a row.
 """
@@ -26,7 +26,6 @@ from datetime import datetime, timedelta
 
 from app.core.config import Settings
 from app.core.constants import (
-    EMAIL_VERIFICATION_TTL_HOURS,
     OPAQUE_TOKEN_BYTES,
     PASSWORD_RESET_TTL_MINUTES,
     USER_AGENT_MAX_LENGTH,
@@ -34,14 +33,12 @@ from app.core.constants import (
 from app.core.exceptions import InvalidTokenError, RevokedTokenError
 from app.core.security import generate_token
 from app.models.auth_token import (
-    EmailVerificationToken,
     PasswordResetToken,
     RefreshToken,
 )
 from app.repositories.auth_token_repository import (
     PasswordResetRepository,
     RefreshTokenRepository,
-    VerificationRepository,
 )
 from app.services.base import BaseService
 from app.utils.datetime_utils import utc_now
@@ -71,7 +68,6 @@ class CredentialService(BaseService):
         *,
         refresh_tokens: RefreshTokenRepository,
         password_resets: PasswordResetRepository,
-        verifications: VerificationRepository,
         config: Settings | None = None,
     ) -> None:
         """Bind the repositories backing each credential table.
@@ -79,13 +75,11 @@ class CredentialService(BaseService):
         Args:
             refresh_tokens: Repository over issued refresh tokens.
             password_resets: Repository over outstanding reset links.
-            verifications: Repository over outstanding verification links.
             config: Settings instance. Defaults to the global singleton.
         """
         super().__init__(session=refresh_tokens.session, config=config)
         self.refresh_tokens = refresh_tokens
         self.password_resets = password_resets
-        self.verifications = verifications
 
     # ------------------------------------------------------------------
     # Refresh tokens
@@ -258,65 +252,6 @@ class CredentialService(BaseService):
         return row
 
     # ------------------------------------------------------------------
-    # Email verification
-    # ------------------------------------------------------------------
-    async def issue_email_verification(self, *, user_id: uuid.UUID, email: str) -> IssuedLink:
-        """Issue a single-use link confirming an email address.
-
-        The address is recorded on the row: a user may change their email
-        between the link being sent and followed, and confirming the *old*
-        address must not mark the *new* one as verified.
-
-        Args:
-            user_id: Account the link is for.
-            email: Address being confirmed, as it stands now.
-
-        Returns:
-            The raw token and its expiry.
-        """
-        await self.verifications.invalidate_outstanding(user_id)
-
-        token = generate_token(OPAQUE_TOKEN_BYTES)
-        expires_at = utc_now() + timedelta(hours=EMAIL_VERIFICATION_TTL_HOURS)
-        await self.verifications.issue(
-            user_id=user_id,
-            raw_token=token,
-            expires_at=expires_at,
-            email=email.strip().lower(),
-        )
-
-        self.log.info("Issued an email-verification link for account {}", user_id)
-        return IssuedLink(
-            token=token,
-            expires_at=expires_at,
-            expires_in=EMAIL_VERIFICATION_TTL_HOURS * 3600,
-        )
-
-    async def consume_email_verification(self, token: str) -> EmailVerificationToken:
-        """Spend a verification link, confirming it was usable.
-
-        Args:
-            token: The raw token from the link.
-
-        Returns:
-            The row that was just spent, carrying the account and the address
-            it confirms.
-
-        Raises:
-            InvalidTokenError: If no such link was ever issued.
-            RevokedTokenError: If it was already used or has expired.
-        """
-        row = await self.verifications.get_by_token(token)
-        if row is None:
-            raise InvalidTokenError("This verification link is not valid.")
-        if not row.is_usable:
-            raise RevokedTokenError("This verification link has already been used or has expired.")
-
-        row.consume()
-        await self.session.flush()
-        return row
-
-    # ------------------------------------------------------------------
     # Housekeeping
     # ------------------------------------------------------------------
     async def purge_expired(self) -> dict[str, int]:
@@ -332,7 +267,6 @@ class CredentialService(BaseService):
         return {
             "refresh_tokens": await self.refresh_tokens.delete_expired(),
             "password_reset_tokens": await self.password_resets.delete_expired(),
-            "email_verification_tokens": await self.verifications.delete_expired(),
         }
 
 

@@ -1,15 +1,16 @@
-"""One-time codes for confirming an address, and for changing one.
+"""One-time codes for confirming an email address.
 
-Two flows share this service because they share every rule: issue a code, mail
-it, accept it once, within ten minutes, at most five wrong guesses. Only what
-happens on success differs — one marks the account verified, the other swaps
-the address over.
+Issue a code, mail it, accept it once, within ten minutes, at most five wrong
+guesses. The code exists in plain form exactly twice — in the message, and for
+the moment it is compared — and is stored only as a digest, because six digits
+is a small enough keyspace that a readable column would be equivalent to
+reading the user's inbox.
 
 **Rate limiting lives here rather than in the middleware.** The generic limiter
-counts requests per address and per account; this one has to count *per
-account per purpose*, because the resource being protected is somebody else's
-inbox rather than the server. A caller who can request a code every second can
-have Queryly send a stranger a hundred emails.
+counts requests per address and per account; this one has to count *per account
+per purpose*, because the resource being protected is somebody else's inbox
+rather than the server. A caller who can request a code every second can have
+Queryly send a stranger a hundred emails.
 """
 
 from __future__ import annotations
@@ -36,7 +37,6 @@ from app.core.exceptions import (
     BadRequestError,
     ConflictError,
     TooManyRequestsError,
-    UserAlreadyExistsError,
 )
 from app.core.security import hash_value
 from app.models.otp import OneTimeCode
@@ -110,42 +110,38 @@ class VerificationService(BaseService):
         if user.is_verified:
             raise ConflictError("This email address is already verified.")
 
-        return await self._issue(user, purpose=OtpPurpose.EMAIL_VERIFICATION, email=user.email)
+        await self._enforce_limits(user.id, OtpPurpose.EMAIL_VERIFICATION)
 
-    async def issue_email_change_code(self, user: User, new_email: str) -> IssuedCode:
-        """Issue a code confirming a **new** address.
+        # The previous code stops working the moment a new one is issued, so a
+        # mailbox holding three codes has exactly one that works.
+        await self.codes.invalidate_outstanding(
+            user_id=user.id, purpose=OtpPurpose.EMAIL_VERIFICATION
+        )
 
-        The account keeps its current address until the code is entered, so a
-        typo cannot lock somebody out of their own account.
+        code = generate_code()
+        await self.codes.issue(
+            user_id=user.id,
+            purpose=OtpPurpose.EMAIL_VERIFICATION,
+            code=code,
+            email=user.email,
+            ttl_minutes=OTP_TTL_MINUTES,
+        )
+        await self._start_cooldown(user.id, OtpPurpose.EMAIL_VERIFICATION)
 
-        Args:
-            user: Account requesting the change.
-            new_email: Address to move to.
-
-        Returns:
-            The code and its lifetime.
-
-        Raises:
-            BadRequestError: If the new address is the current one.
-            UserAlreadyExistsError: If another account already uses it.
-            TooManyRequestsError: If codes have been requested too often.
-        """
-        candidate = new_email.strip().lower()
-        if candidate == user.email.strip().lower():
-            raise BadRequestError("That is already the address on this account.")
-        if await self.users.email_exists(candidate, exclude_id=user.id):
-            raise UserAlreadyExistsError("An account with this email address already exists.")
-
-        issued = await self._issue(user, purpose=OtpPurpose.EMAIL_CHANGE, email=candidate)
-        # Recorded so the pending address survives a restart and so the
-        # account page can show "waiting on confirmation".
-        await self.users.update(user, pending_email=candidate)
-        return issued
+        # The account, never the code. A log line carrying the code would put
+        # it in a file, a shipper and whatever indexes that file downstream.
+        self.log.info("Issued an email-verification code for account {}", user.id)
+        return IssuedCode(
+            code=code,
+            email=user.email,
+            expires_in=OTP_TTL_MINUTES * 60,
+            resend_after=OTP_RESEND_COOLDOWN_SECONDS,
+        )
 
     # ------------------------------------------------------------------
     # Verifying
     # ------------------------------------------------------------------
-    async def verify_code(self, user: User, code: str, *, purpose: OtpPurpose) -> OneTimeCode:
+    async def verify_code(self, user: User, code: str) -> OneTimeCode:
         """Check a code and spend it.
 
         A wrong code is counted against the issued record rather than merely
@@ -155,30 +151,34 @@ class VerificationService(BaseService):
         Args:
             user: Account presenting the code.
             code: What they entered.
-            purpose: Which flow they are completing.
 
         Returns:
             The spent record, carrying the address it confirms.
 
         Raises:
             BadRequestError: If no code is outstanding, or the one entered is
-                wrong. Both report the same thing: presenting a valid code and
-                presenting nothing are not worth distinguishing to a caller
-                who is guessing.
+                wrong. Both report the same thing: to a caller who is guessing,
+                "there is no code" and "that is not the code" are not worth
+                distinguishing.
         """
-        record = await self.codes.find_active(user_id=user.id, purpose=purpose)
+        record = await self.codes.find_active(
+            user_id=user.id, purpose=OtpPurpose.EMAIL_VERIFICATION
+        )
         if record is None:
             raise BadRequestError("That code is not valid. Request a new one and try again.")
 
         if not secrets.compare_digest(record.code_hash, hash_value(code.strip())):
             record.record_failure()
-            await self.session.flush()
+            # **Committed, not merely flushed.** This method raises immediately
+            # below, the request-scoped session rolls back on the way out, and
+            # a flushed increment would go with it — leaving the attempt cap
+            # counting to five and never arriving, which is the whole defence a
+            # six-digit code has. The counter has to survive the error it
+            # causes, so it is committed before the error is raised.
+            await self.session.commit()
             remaining = max(0, OTP_MAX_ATTEMPTS - record.attempts)
             self.log.info(
-                "Wrong {} code for account {} ({} attempt(s) left)",
-                purpose.value,
-                user.id,
-                remaining,
+                "Wrong verification code for account {} ({} attempt(s) left)", user.id, remaining
             )
             raise BadRequestError(
                 "That code is not correct."
@@ -201,10 +201,17 @@ class VerificationService(BaseService):
             The account, now verified.
 
         Raises:
+            ConflictError: If the address is already confirmed. Checked before
+                the code is spent, so a second call cannot burn a live code —
+                and so nothing downstream can be told twice that an account
+                has just been verified.
             BadRequestError: If the code is wrong or expired, or the address
                 has changed since the code was issued.
         """
-        record = await self.verify_code(user, code, purpose=OtpPurpose.EMAIL_VERIFICATION)
+        if user.is_verified:
+            raise ConflictError("This email address is already verified.")
+
+        record = await self.verify_code(user, code)
 
         if record.email != user.email.strip().lower():
             raise BadRequestError(
@@ -215,95 +222,9 @@ class VerificationService(BaseService):
         self.log.info("Account {} verified its email address", user.id)
         return user
 
-    async def confirm_email_change(self, user: User, code: str) -> User:
-        """Complete an address change.
-
-        Args:
-            user: Account presenting the code.
-            code: What they entered.
-
-        Returns:
-            The account, now on the new address.
-
-        Raises:
-            BadRequestError: If the code is wrong or expired.
-            UserAlreadyExistsError: If the address was claimed by somebody else
-                while the code was outstanding.
-        """
-        record = await self.verify_code(user, code, purpose=OtpPurpose.EMAIL_CHANGE)
-
-        # Re-checked at the moment of the swap, not only when the code was
-        # issued: ten minutes is long enough for somebody else to register it.
-        if await self.users.email_exists(record.email, exclude_id=user.id):
-            await self.users.update(user, pending_email=None)
-            raise UserAlreadyExistsError(
-                "That address was registered by someone else while this request was outstanding."
-            )
-
-        previous = user.email
-        await self.users.update(
-            user,
-            email=record.email,
-            pending_email=None,
-            # The new address has just been proven; the old verification said
-            # nothing about it, so the flag carries over rather than resetting.
-            is_verified=True,
-        )
-        self.log.info("Account {} moved from one address to another", user.id)
-        # Returned so a caller can notify the old address that it changed.
-        user.__dict__["_previous_email"] = previous
-        return user
-
-    async def cancel_email_change(self, user: User) -> None:
-        """Abandon an outstanding address change.
-
-        Args:
-            user: Account cancelling.
-        """
-        await self.codes.invalidate_outstanding(user_id=user.id, purpose=OtpPurpose.EMAIL_CHANGE)
-        await self.users.update(user, pending_email=None)
-
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
-    async def _issue(self, user: User, *, purpose: OtpPurpose, email: str) -> IssuedCode:
-        """Mint, record and rate-limit one code.
-
-        Args:
-            user: Account the code is for.
-            purpose: What it authorises.
-            email: Address it confirms.
-
-        Returns:
-            The issued code.
-
-        Raises:
-            TooManyRequestsError: If the cooldown or the hourly cap applies.
-        """
-        await self._enforce_limits(user.id, purpose)
-
-        # The previous code stops working the moment a new one is issued, so a
-        # mailbox holding three codes has exactly one that works.
-        await self.codes.invalidate_outstanding(user_id=user.id, purpose=purpose)
-
-        code = generate_code()
-        await self.codes.issue(
-            user_id=user.id,
-            purpose=purpose,
-            code=code,
-            email=email,
-            ttl_minutes=OTP_TTL_MINUTES,
-        )
-        await self._start_cooldown(user.id, purpose)
-
-        self.log.info("Issued a {} code for account {}", purpose.value, user.id)
-        return IssuedCode(
-            code=code,
-            email=email,
-            expires_in=OTP_TTL_MINUTES * 60,
-            resend_after=OTP_RESEND_COOLDOWN_SECONDS,
-        )
-
     async def _enforce_limits(self, user_id: uuid.UUID, purpose: OtpPurpose) -> None:
         """Refuse a request that is too soon or too frequent.
 

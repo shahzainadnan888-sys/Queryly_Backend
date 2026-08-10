@@ -13,6 +13,7 @@ from app.core.dependencies import (
     ClientIPDep,
     CredentialServiceDep,
     CurrentUserDep,
+    DBSessionDep,
     DeviceServiceDep,
     NotificationServiceDep,
     TokenPayloadDep,
@@ -24,7 +25,6 @@ from app.schemas.auth import (
     AuthenticatedResponse,
     ChangePasswordRequest,
     CurrentUserResponse,
-    EmailVerificationIssued,
     ForgotPasswordRequest,
     LoginRequest,
     LogoutRequest,
@@ -36,7 +36,6 @@ from app.schemas.auth import (
     ResetPasswordRequest,
     SessionResponse,
     TokenResponse,
-    VerifyEmailRequest,
 )
 from app.schemas.email import OtpIssued, OtpVerifyRequest
 from app.schemas.response import APIResponse, ErrorResponse, ResponseSpec
@@ -61,10 +60,17 @@ _BAD_REQUEST: ResponseSpec = {status.HTTP_400_BAD_REQUEST: {"model": ErrorRespon
     status_code=status.HTTP_201_CREATED,
     summary="Register an account",
     description=(
-        "Creates an account and signs the new user in.\n\n"
+        "Creates an account, signs the new user in and mails a six-digit "
+        "verification code to the address given.\n\n"
         "The email address and username must both be unused, and the password "
         "must be at least 8 characters long and contain an uppercase letter, a "
-        "lowercase letter, a number and a special character."
+        "lowercase letter, a number and a special character.\n\n"
+        "**The account is usable immediately.** Verification records that the "
+        "address is real; it is not a gate on signing in, and the returned "
+        "token pair works before the code is entered. `user.is_verified` is "
+        "`false` until it is.\n\n"
+        "The code is **never** in this response. It expires after 10 minutes, "
+        "and is confirmed at `/auth/verify-email/confirm`."
     ),
     responses=_CONFLICT | {status.HTTP_422_UNPROCESSABLE_CONTENT: {"model": ErrorResponse}},
 )
@@ -73,6 +79,7 @@ async def register(
     auth: AuthServiceDep,
     users: UserRepositoryDep,
     verification: VerificationServiceDep,
+    session: DBSessionDep,
     background: BackgroundTasks,
     user_agent: UserAgentDep,
 ) -> APIResponse[AuthenticatedResponse]:
@@ -85,6 +92,16 @@ async def register(
     user = await users.get(result.user.id)
     if user is not None:
         issued = await verification.issue_verification_code(user)
+
+        # Committed here rather than left to the dependency's teardown, which
+        # runs *after* background tasks. The queued send opens a session of its
+        # own and writes a delivery-log row referencing this account, and an
+        # uncommitted account is one no other connection can see: the insert
+        # would fail its foreign key and the code would never be sent. This is
+        # the only endpoint that mails somebody about a row it created in the
+        # same request, which is why it is the only one that has to do this.
+        await session.commit()
+
         queue_email(
             background,
             EmailType.VERIFICATION_OTP,
@@ -185,11 +202,16 @@ async def logout(
     response_model=APIResponse[PasswordResetIssued],
     summary="Request a password reset",
     description=(
-        "Issues a single-use reset token for a registered address.\n\n"
+        "Issues a single-use reset token for a registered address and mails "
+        "the link that carries it.\n\n"
         "The response is identical whether or not the address exists, so this "
-        "endpoint cannot be used to discover accounts. Outside production the "
-        "token is included in the response body, since no mail transport is "
-        "configured yet."
+        "endpoint cannot be used to discover accounts — which is also why it "
+        "cannot tell you whether anything was sent.\n\n"
+        "The message is delivered on a background task, so a response means "
+        "the reset was issued and queued rather than that it has landed. "
+        "Outside production the token is also returned as `reset_token`, so "
+        "the flow can be completed without reading a mailbox; it is `null` in "
+        "production."
     ),
 )
 async def forgot_password(
@@ -287,102 +309,24 @@ async def change_password(
 # Email verification
 # ----------------------------------------------------------------------
 @router.post(
-    "/verify-email/request",
-    response_model=APIResponse[EmailVerificationIssued],
-    summary="Request an email-verification link",
-    description=(
-        "Sends a single-use link confirming the signed-in account's email "
-        "address. Any link already outstanding is invalidated, so only the "
-        "newest works.\n\n"
-        "No mail transport is wired up yet: the link is written to the "
-        "application log, and outside production the token is also returned as "
-        "`verification_token` so the flow can be completed locally.\n\n"
-        "An address that is already confirmed returns `already_verified: true` "
-        "and sends nothing."
-    ),
-    responses=_UNAUTHORIZED,
-)
-async def request_email_verification(
-    user: ActiveUserDep,
-    auth: AuthServiceDep,
-    verification: VerificationServiceDep,
-    background: BackgroundTasks,
-) -> APIResponse[EmailVerificationIssued]:
-    """Send the caller a verification code, with a link alongside it."""
-    result, token = await auth.request_email_verification(user)
-
-    if not result.already_verified:
-        # Rate limiting lives on the code issuer, and applies to the link as
-        # well because both arrive in the same message: the resource being
-        # protected is somebody's inbox, not either mechanism.
-        issued = await verification.issue_verification_code(user)
-        queue_email(
-            background,
-            EmailType.VERIFICATION_OTP,
-            Recipient(email=issued.email, name=user.first_name, user_id=user.id),
-            code=issued.code,
-            verify_url=(
-                f"{auth.settings.FRONTEND_URL}/verify-email?token={token}" if token else None
-            ),
-        )
-
-    return success_response(
-        result,
-        message=(
-            "Your address is already confirmed."
-            if result.already_verified
-            else "A verification code has been sent."
-        ),
-    )
-
-
-@router.post(
-    "/verify-email",
-    response_model=APIResponse[CurrentUserResponse],
-    summary="Confirm an email address",
-    description=(
-        "Completes verification using the token from the link. The token is "
-        "single-use and expires after 48 hours.\n\n"
-        "The address is recorded on the link when it is issued, so a link sent "
-        "to an old address cannot confirm a new one — change your email and "
-        "the outstanding link stops working.\n\n"
-        "This endpoint is **public**: the link is followed from an email "
-        "client, which carries no access token."
-    ),
-    responses=_UNAUTHORIZED | _FORBIDDEN,
-)
-async def verify_email(
-    payload: VerifyEmailRequest, auth: AuthServiceDep, background: BackgroundTasks
-) -> APIResponse[CurrentUserResponse]:
-    """Confirm an email address from a mailed token."""
-    user = await auth.verify_email(payload.token)
-    queue_email(
-        background,
-        EmailType.WELCOME,
-        Recipient(email=user.email, name=user.first_name, user_id=user.id),
-    )
-    return success_response(
-        CurrentUserResponse.model_validate(user), message="Email address confirmed."
-    )
-
-
-@router.post(
     "/verify-email/confirm",
     response_model=APIResponse[CurrentUserResponse],
     summary="Confirm an email address with a code",
     description=(
-        "Completes verification using the six-digit code from the email, for "
-        "clients that would rather have the user type a code than follow a "
-        "link — the usual case when somebody signs up on a laptop and reads "
-        "their mail on a phone.\n\n"
-        "The code expires after 10 minutes and is spent on first use. Five "
-        "wrong guesses burn it, and the remaining allowance is reported as "
-        "`attempts_remaining` so a client can warn before the last one.\n\n"
-        "Unlike `/auth/verify-email` this is **authenticated**: the code is "
-        "short enough to be guessable, so it is only accepted from the account "
-        "it was issued to."
+        "Completes verification using the six-digit code mailed at "
+        "registration.\n\n"
+        "The code expires after 10 minutes and is spent on first use — "
+        "presenting it twice fails. Five wrong guesses burn it, and the "
+        "remaining allowance is reported as `attempts_remaining` in the error "
+        "details so a client can warn before the last one.\n\n"
+        "This endpoint is **authenticated**: six digits is short enough to be "
+        "guessable, so a code is only ever accepted from the account it was "
+        "issued to.\n\n"
+        "On success the account is marked verified and the welcome email is "
+        "queued. An address that is already confirmed answers `409` and sends "
+        "nothing, so the welcome message goes out exactly once."
     ),
-    responses=_UNAUTHORIZED | _BAD_REQUEST,
+    responses=_UNAUTHORIZED | _BAD_REQUEST | _CONFLICT,
 )
 async def confirm_email_verification(
     payload: OtpVerifyRequest,
@@ -412,20 +356,22 @@ async def confirm_email_verification(
         "works.\n\n"
         "Two limits apply, and they are deliberately kept in different places. "
         "A **60-second cooldown** between requests lives in Redis. An "
-        "**hourly cap** is counted in the database, so it survives a cache "
-        "flush — the limit that actually protects somebody's inbox must not be "
-        "clearable by restarting Redis. Either returns 429, the cooldown with "
-        "a `Retry-After` header.\n\n"
-        "The code is never in the response, in any environment."
+        "**hourly cap** of 6 codes is counted in the database, so it survives "
+        "a cache flush — the limit that actually protects somebody's inbox "
+        "must not be clearable by restarting Redis. Either returns `429`, the "
+        "cooldown with a `Retry-After` header.\n\n"
+        "An address that is already confirmed answers `409`.\n\n"
+        "The response reports the masked address and the code's lifetime. It "
+        "**never** carries the code itself, in any environment."
     ),
-    responses=_UNAUTHORIZED | _TOO_MANY | {status.HTTP_409_CONFLICT: {"model": ErrorResponse}},
+    responses=_UNAUTHORIZED | _CONFLICT | _TOO_MANY,
 )
 async def resend_verification_code(
     user: ActiveUserDep,
     verification: VerificationServiceDep,
     background: BackgroundTasks,
 ) -> APIResponse[OtpIssued]:
-    """Issue and send a fresh verification code."""
+    """Issue and mail a fresh verification code."""
     issued = await verification.issue_verification_code(user)
     queue_email(
         background,
@@ -440,7 +386,7 @@ async def resend_verification_code(
             expires_in=issued.expires_in,
             resend_after=issued.resend_after,
         ),
-        message="A new verification code has been sent.",
+        message="A verification code has been sent.",
     )
 
 

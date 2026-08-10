@@ -1,0 +1,41 @@
+{#
+  The same ticket, announced to the support inbox.
+
+  Written for somebody who has to act on it: who it is from, how to reach
+  them, and the whole message without a click. The reply button is a mailto
+  back to the customer rather than a link into the app, because the first
+  thing an agent does with this is answer it.
+#}
+{% extends "_base.html" %}
+{% import "_components.html" as ui %}
+
+{% block preheader %}{{ ticket_number }} — {{ subject_line }} — from {{ user_name }}.{% endblock %}
+
+{% block content %}
+  {{ ui.heading("New support ticket") }}
+  {{ ui.para(user_name ~ " raised a ticket on Queryly. The full message is below.") }}
+
+  {{ ui.detail_table([
+    ("Ticket ID", ticket_number),
+    ("From", user_name),
+    ("Email", user_email),
+    ("Subject", subject_line),
+    ("Category", category),
+    ("Priority", priority),
+    ("Status", status),
+    ("Created", created_at),
+  ]) }}
+
+  {{ ui.para("Message:") }}
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
+         style="margin:0 0 22px 0;">
+    <tr>
+      <td class="panel" style="background-color:#f9fafb;border-left:3px solid #4f46e5;
+          border-radius:0 10px 10px 0;padding:14px 18px;font-size:14px;line-height:22px;
+          color:#475467;white-space:pre-wrap;">{{ message }}</td>
+    </tr>
+  </table>
+
+  {{ ui.button("Reply to " ~ user_name, reply_url) }}
+  {{ ui.signoff() }}
+{% endblock %}
