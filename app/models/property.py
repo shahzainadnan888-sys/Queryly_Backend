@@ -8,11 +8,21 @@ the seed with an importer is a change to one module.
 
 from __future__ import annotations
 
+import uuid
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import CheckConstraint, Index, Integer, Numeric, String, Text
+from sqlalchemy import (
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.common.enums import (
@@ -46,6 +56,7 @@ from app.models.mixins import (
 )
 
 if TYPE_CHECKING:
+    from app.models.property_image import PropertyImage
     from app.models.visit import PropertyVisit
 
 
@@ -195,19 +206,24 @@ class Property(Base, UUIDPrimaryKeyMixin, TimestampMixin, CoordinatesMixin):
 
     # ------------------------------------------------------------------
     # Media and contact
+    #
+    # Imagery is **not** held here. It lives in ``property_images``, one row
+    # per photograph, and ``thumbnail`` and ``gallery`` below are derived from
+    # it. Two places recording the same thing is two places to disagree, and
+    # the columns these replaced had drifted into holding a placeholder
+    # service's URLs for listings that have no photograph at all.
     # ------------------------------------------------------------------
-    thumbnail: Mapped[str | None] = mapped_column(
-        String(ADDRESS_MAX_LENGTH),
+    owner_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
         default=None,
-        doc="URL of the listing's lead image.",
-    )
-    gallery: Mapped[list[Any]] = mapped_column(
-        JSONB,
-        nullable=False,
-        default=_empty_list,
-        server_default="[]",
-        doc="URLs of the remaining listing images.",
+        index=True,
+        doc=(
+            "Account that manages the listing, and may therefore change its "
+            "photographs. `NULL` for a catalogue listing nobody has claimed, "
+            "which only an administrator can act on."
+        ),
     )
     owner_name: Mapped[str | None] = mapped_column(
         String(OWNER_NAME_MAX_LENGTH),
@@ -227,6 +243,20 @@ class Property(Base, UUIDPrimaryKeyMixin, TimestampMixin, CoordinatesMixin):
         cascade="all, delete-orphan",
         passive_deletes=True,
         lazy="raise",
+    )
+    # Eagerly loaded, unlike ``visits``: every representation of a listing
+    # carries its imagery, so making callers ask for it would mean either an
+    # N+1 or a lazy load raising in the middle of serialisation. ``selectin``
+    # costs one extra statement per page rather than one per row.
+    images: Mapped[list[PropertyImage]] = relationship(
+        back_populates="listing",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        lazy="selectin",
+        order_by=(
+            "[PropertyImage.is_primary.desc(), PropertyImage.sort_order, "
+            "PropertyImage.created_at, PropertyImage.id]"
+        ),
     )
 
     __table_args__ = (
@@ -259,6 +289,44 @@ class Property(Base, UUIDPrimaryKeyMixin, TimestampMixin, CoordinatesMixin):
     # ------------------------------------------------------------------
     # Derived state
     # ------------------------------------------------------------------
+    @property
+    def ordered_images(self) -> list[PropertyImage]:
+        """Return the listing's photographs in their display order.
+
+        Primary first, then the gallery by ``sort_order``, ties broken by age
+        and finally by identifier. Sorted here as well as in the relationship's
+        ``order_by`` because a collection mutated within the current
+        transaction — an image just uploaded — has not been re-read from the
+        database and would otherwise appear in insertion order.
+        """
+        return sorted(
+            self.images,
+            key=lambda image: (
+                not image.is_primary,
+                image.sort_order,
+                image.created_at,
+                str(image.id),
+            ),
+        )
+
+    @property
+    def thumbnail(self) -> str | None:
+        """Return the URL of the lead photograph, or ``None`` when there is none.
+
+        A listing with no photograph answers ``None`` rather than a stand-in:
+        the client shows its own clearly-labelled artwork, which is honest,
+        where a generated picture of *some* building would not be.
+        """
+        for image in self.images:
+            if image.is_primary:
+                return image.url
+        return None
+
+    @property
+    def gallery(self) -> list[str]:
+        """Return the URLs of the photographs other than the lead one."""
+        return [image.url for image in self.ordered_images if not image.is_primary]
+
     @property
     def is_available(self) -> bool:
         """Whether the property can still be transacted on."""

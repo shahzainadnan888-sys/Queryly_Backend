@@ -27,12 +27,14 @@ from app.core.constants import (
     ALLOWED_ATTACHMENT_IMAGE_TYPES,
     ALLOWED_DOCUMENT_TYPES,
     ALLOWED_IMAGE_TYPES,
+    ALLOWED_PROPERTY_IMAGE_TYPES,
     ATTACHMENT_FOLDER,
     AVATAR_FOLDER,
     DOCUMENT_MAGIC_NUMBERS,
     FILENAME_MAX_LENGTH,
     GENERATED_IMAGE_FOLDER,
     IMAGE_SNIFF_BYTES,
+    PROPERTY_IMAGE_FOLDER,
     TEMPORARY_FOLDER,
     UPLOAD_CHUNK_SIZE,
 )
@@ -50,6 +52,7 @@ _FOLDERS: Final[dict[UploadKind, str]] = {
     UploadKind.AVATAR: AVATAR_FOLDER,
     UploadKind.ATTACHMENT: ATTACHMENT_FOLDER,
     UploadKind.GENERATED_IMAGE: GENERATED_IMAGE_FOLDER,
+    UploadKind.PROPERTY_IMAGE: PROPERTY_IMAGE_FOLDER,
     UploadKind.TEMPORARY: TEMPORARY_FOLDER,
 }
 
@@ -60,6 +63,7 @@ _ACCEPTED: Final[dict[UploadKind, dict[str, str]]] = {
     UploadKind.AVATAR: ALLOWED_IMAGE_TYPES,
     UploadKind.ATTACHMENT: ALLOWED_ATTACHMENT_IMAGE_TYPES | ALLOWED_DOCUMENT_TYPES,
     UploadKind.GENERATED_IMAGE: ALLOWED_ATTACHMENT_IMAGE_TYPES,
+    UploadKind.PROPERTY_IMAGE: ALLOWED_PROPERTY_IMAGE_TYPES,
     UploadKind.TEMPORARY: ALLOWED_ATTACHMENT_IMAGE_TYPES | ALLOWED_DOCUMENT_TYPES,
 }
 
@@ -142,6 +146,7 @@ class UploadService(BaseService):
         *,
         kind: UploadKind,
         max_size_bytes: int | None = None,
+        folder: str | None = None,
     ) -> UploadResult:
         """Validate an uploaded file and store it.
 
@@ -150,6 +155,12 @@ class UploadService(BaseService):
             kind: What the file is for, which decides the folder and the
                 formats accepted.
             max_size_bytes: Override for the configured limit.
+            folder: Folder to write to, overriding the one the kind implies.
+                Used where files are filed per owning record rather than in one
+                bucket — a property's photographs live under
+                ``properties/{id}/`` — so the caller composes the path. **It is
+                never client input**: a route derives it from a validated
+                identifier, and the filename is still generated server-side.
 
         Returns:
             The stored file.
@@ -166,7 +177,7 @@ class UploadService(BaseService):
 
         stored: StoredFile = await self.storage.save(
             content,
-            folder=_FOLDERS[kind],
+            folder=folder or _FOLDERS[kind],
             extension=extension,
             content_type=content_type,
         )
@@ -228,6 +239,21 @@ class UploadService(BaseService):
         if removed:
             self.log.info("Removed the stored file {}", key)
         return removed
+
+    async def move(self, key: str, *, folder: str) -> str | None:
+        """Re-file a stored object under a different folder.
+
+        Args:
+            key: Storage key to move.
+            folder: Folder to move it into.
+
+        Returns:
+            The new key, or ``None`` when nothing was moved.
+        """
+        moved = await self.storage.move(key, folder=folder)
+        if moved:
+            self.log.info("Re-filed {} as {}", key, moved)
+        return moved
 
     def url_for(self, key: str | None) -> str | None:
         """Return the public URL of a storage key."""

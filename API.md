@@ -58,7 +58,7 @@ something a schema can carry.
 | --- | --- | --- |
 | [Authentication](#authentication) | `/api/v1/auth` | Register, sign in, confirm an address, rotate tokens, sign out, passwords, sessions |
 | [Users](#users) | `/api/v1/users` | Own profile, account state, profile picture, public profiles, admin search |
-| [Properties](#properties) | `/api/v1/properties` | Catalogue listing, facets, full-text search, recommendations, enquiries |
+| [Properties](#properties) | `/api/v1/properties` | Catalogue listing, facets, full-text search, recommendations, photographs, enquiries |
 | [Property Visits](#property-visits) | `/api/v1/visits` | Booking a viewing, rescheduling, cancelling |
 | [AI Chat](#ai-chat) | `/api/v1/chat` | Messages, SSE streaming, conversations, transcripts, regeneration, editing |
 | [Web Search](#web-search) | `/api/v1/search` | AI web search, streaming, search history |
@@ -643,7 +643,7 @@ Every one of the **138 operations** the application serves, grouped as the API g
 | [AI Chat](#ai-chat) | 19 |
 | [Favourites](#favourites) | 7 |
 | [Dashboard](#dashboard) | 1 |
-| [Properties](#properties) | 6 |
+| [Properties](#properties) | 10 |
 | [Property Visits](#property-visits) | 5 |
 | [Customer Support](#customer-support) | 13 |
 | [Company](#company) | 2 |
@@ -5707,7 +5707,9 @@ Every figure is a count or a small ordered read; nothing here scans the user's w
 
 ### Properties
 
-The property catalogue: browsing, filtered search and budget-aware recommendations across the cities Queryly covers.
+The property catalogue: browsing, filtered search and budget-aware recommendations across the cities Queryly covers, plus the photographs attached to a listing.
+
+**On imagery.** A listing's pictures are uploaded against it, by whoever manages it, and are stored one row per photograph keyed to exactly one property — a photograph is never shared between two listings. `thumbnail` and `gallery` on every property response are derived from those rows: the primary image, and the rest in order. The catalogue ships with **no** photographs, so a listing answers `thumbnail: null` and `gallery: []` until real ones are uploaded. Nothing is generated or borrowed to fill the gap; render your own placeholder for that state.
 
 #### `GET /api/v1/properties`
 
@@ -6011,6 +6013,8 @@ Returns one listing in full: description, address, coordinates, the image galler
 
 `amenities` is an open map of flags — `gas`, `electricity`, `internet`, `lift`, `security`, `lawn`, `parking` and others depending on the property kind.
 
+**Imagery.** `thumbnail` is the listing's primary photograph and `gallery` holds the rest, in order. Both are **derived** from the listing's uploaded images rather than stored beside them, so they cannot drift out of step with what is actually in the store. A listing that has no photographs yet answers `thumbnail: null` and `gallery: []` — render your own placeholder for that case; the API does not invent one. `images` carries the same photographs with their identifiers, which is what you need to reorder or delete one. See [`POST /properties/{property_id}/images`](#post-apiv1propertiespropertyidimages).
+
 **Path parameters**
 
 | Name | Type | Required | Notes |
@@ -6043,13 +6047,316 @@ Returns one listing in full: description, address, coordinates, the image galler
     "price": "42500000.00",
     "property_type": "apartment",
     "status": "available",
-    "title": "3 Bedroom Apartment in F-11"
+    "title": "3 Bedroom Apartment in F-11",
+    "thumbnail": "/media/properties/6f1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8/primary/9c3d8b7a.jpg",
+    "gallery": [
+      "/media/properties/6f1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8/gallery/1a2b3c4d.jpg",
+      "/media/properties/6f1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8/gallery/5e6f7a8b.jpg"
+    ],
+    "images": [
+      {
+        "id": "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed",
+        "property_id": "6f1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8",
+        "url": "/media/properties/6f1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8/primary/9c3d8b7a.jpg",
+        "storage_key": "properties/6f1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8/primary/9c3d8b7a.jpg",
+        "is_primary": true,
+        "sort_order": 0,
+        "content_type": "image/jpeg",
+        "size_bytes": 284913
+      }
+    ]
   },
   "meta": {
     "request_id": "0f7b1d2a-6f0c-4a1e-9f6f-2f5a3c0b7a11"
   }
 }
 ```
+
+A listing with no photographs yet:
+
+```json
+{
+  "success": true,
+  "message": "Property retrieved.",
+  "data": {
+    "id": "6f1a...",
+    "title": "3 Bedroom Apartment in F-11",
+    "thumbnail": null,
+    "gallery": [],
+    "images": []
+  },
+  "meta": {
+    "request_id": "0f7b1d2a-6f0c-4a1e-9f6f-2f5a3c0b7a11"
+  }
+}
+```
+
+#### `GET /api/v1/properties/{property_id}/images`
+
+**List a property's images**
+
+Authentication: none — public, like the rest of the catalogue
+
+Returns every photograph attached to a listing, the lead image first and the gallery after it in `sort_order`.
+
+This is the same set `GET /properties/{property_id}` returns as `thumbnail` and `gallery`, but carrying each image's identifier — which is what you need to reorder or delete one.
+
+A listing with no photographs answers `200` with an empty list, not a `404`.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `property_id` | string (uuid) | yes | Property identifier. |
+
+**Responses**
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| `200` | array of [`PropertyImageResponse`](#schema-propertyimageresponse) | Successful Response |
+| `404` | [`ErrorResponse`](#schema-errorresponse) | Property not found |
+| `422` | [`ErrorResponse`](#schema-errorresponse) | Validation Error |
+
+**Example response** (`200`)
+
+```json
+{
+  "success": true,
+  "message": "Property images retrieved.",
+  "data": [
+    {
+      "id": "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed",
+      "property_id": "6f1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8",
+      "url": "/media/properties/6f1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8/primary/9c3d8b7a.jpg",
+      "storage_key": "properties/6f1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8/primary/9c3d8b7a.jpg",
+      "is_primary": true,
+      "sort_order": 0,
+      "content_type": "image/jpeg",
+      "size_bytes": 284913,
+      "original_filename": "living-room.jpg",
+      "alt_text": "Living room looking onto the terrace",
+      "created_at": "2026-08-11T09:15:00Z",
+      "updated_at": "2026-08-11T09:15:00Z"
+    }
+  ],
+  "meta": {
+    "request_id": "0f7b1d2a-6f0c-4a1e-9f6f-2f5a3c0b7a11"
+  }
+}
+```
+
+#### `POST /api/v1/properties/{property_id}/images`
+
+**Upload a property image**
+
+Authentication: Bearer token required
+
+Attaches a photograph to a listing and returns it, URL included. Sent as `multipart/form-data`.
+
+**Accepted formats:** `image/jpeg`, `image/png`, `image/webp`. **Maximum size:** 10 MB.
+
+**The format is read from the file's bytes**, never from the `Content-Type` you send or the filename's extension — both are trivially forged. A script renamed `kitchen.jpg` and served as `image/jpeg` is rejected with a `422` whatever it claims to be. The stored path is generated server-side from a UUID, so your filename never reaches the filesystem; it comes back as `original_filename` for display and is otherwise ignored.
+
+**Authorisation.** You must manage the listing — be the account named in its `owner_user_id` — or hold platform privileges. A seeded catalogue listing nobody has claimed has no owner, so only an administrator can add to it; anyone else gets a `403`.
+
+Send `is_primary=true` to make this the lead image, which demotes whichever held the slot to the gallery rather than deleting it. **The first photograph uploaded always becomes the primary**, whatever you ask for: a listing whose only picture sat in the gallery would render the no-photograph fallback while plainly having one.
+
+A listing holds at most 30 photographs; the one past that answers `409`.
+
+**Storage layout.** Files are filed under the listing that owns them, and the folder records the image's role:
+
+```
+properties/{property_id}/primary/{uuid}.jpg
+properties/{property_id}/gallery/{uuid}.jpg
+```
+
+Served from `GET /media/{storage_key}` — the `url` field is that path, ready to use.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `property_id` | string (uuid) | yes | Property identifier. |
+
+**Form fields** (`multipart/form-data`)
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `file` | binary | yes | The photograph to store. |
+| `is_primary` | boolean | no | Make this the listing's lead image. default `false` |
+| `alt_text` | string | no | What the photograph shows. max length `255` |
+
+**Responses**
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| `201` | [`PropertyImageResponse`](#schema-propertyimageresponse) | Image stored |
+| `401` | [`ErrorResponse`](#schema-errorresponse) | Not authenticated |
+| `403` | [`ErrorResponse`](#schema-errorresponse) | You do not manage this property |
+| `404` | [`ErrorResponse`](#schema-errorresponse) | Property not found |
+| `409` | [`ErrorResponse`](#schema-errorresponse) | Image limit reached |
+| `413` | [`ErrorResponse`](#schema-errorresponse) | File too large |
+| `422` | [`ErrorResponse`](#schema-errorresponse) | Not a supported image |
+
+**Example request**
+
+```bash
+curl -X POST https://api.queryly.dev/api/v1/properties/6f1a.../images \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -F "file=@living-room.jpg" \
+  -F "is_primary=true" \
+  -F "alt_text=Living room looking onto the terrace"
+```
+
+**Example response** (`201`)
+
+```json
+{
+  "success": true,
+  "message": "Property image uploaded.",
+  "data": {
+    "id": "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed",
+    "property_id": "6f1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8",
+    "url": "/media/properties/6f1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8/primary/9c3d8b7a.jpg",
+    "storage_key": "properties/6f1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8/primary/9c3d8b7a.jpg",
+    "is_primary": true,
+    "sort_order": 0,
+    "content_type": "image/jpeg",
+    "size_bytes": 284913,
+    "original_filename": "living-room.jpg",
+    "alt_text": "Living room looking onto the terrace",
+    "created_at": "2026-08-11T09:15:00Z",
+    "updated_at": "2026-08-11T09:15:00Z"
+  },
+  "meta": {
+    "request_id": "0f7b1d2a-6f0c-4a1e-9f6f-2f5a3c0b7a11"
+  }
+}
+```
+
+**Example error** (`422` — the bytes are not an image)
+
+```json
+{
+  "success": false,
+  "message": "This file type is not supported here.",
+  "data": null,
+  "meta": {
+    "request_id": "0f7b1d2a-6f0c-4a1e-9f6f-2f5a3c0b7a11",
+    "error": {
+      "code": "unsupported_file_type",
+      "message": "This file type is not supported here.",
+      "details": {
+        "allowed_types": ["image/jpeg", "image/png", "image/webp"],
+        "detected_type": null
+      }
+    }
+  }
+}
+```
+
+#### `PATCH /api/v1/properties/{property_id}/images/{image_id}`
+
+**Update a property image**
+
+Authentication: Bearer token required
+
+Changes a photograph's role, its position in the gallery, or its description. Send only the fields you are changing; an empty body is a `422`.
+
+`is_primary: true` promotes it to the lead image and demotes the previous one to the gallery. **The file is relocated to match** — a promoted image moves from `gallery/` to `primary/` — so the storage layout never contradicts the database. Its `storage_key` and `url` therefore change; read the new ones off the response.
+
+Same authorisation as uploading: the listing's manager, or an administrator. An image filed under a **different** listing answers `404` rather than `403`, so this cannot be used to discover which identifiers are real.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `property_id` | string (uuid) | yes | Property identifier. |
+| `image_id` | string (uuid) | yes | Property-image identifier. |
+
+**Request body**
+
+[`PropertyImageUpdate`](#schema-propertyimageupdate)
+
+**Responses**
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| `200` | [`PropertyImageResponse`](#schema-propertyimageresponse) | Image updated |
+| `401` | [`ErrorResponse`](#schema-errorresponse) | Not authenticated |
+| `403` | [`ErrorResponse`](#schema-errorresponse) | You do not manage this property |
+| `404` | [`ErrorResponse`](#schema-errorresponse) | Property or image not found |
+| `422` | [`ErrorResponse`](#schema-errorresponse) | Validation Error |
+
+**Example request**
+
+```json
+{
+  "is_primary": true
+}
+```
+
+#### `DELETE /api/v1/properties/{property_id}/images/{image_id}`
+
+**Delete a property image**
+
+Authentication: Bearer token required
+
+Removes a photograph from a listing and deletes the stored file.
+
+The row goes first and the file second: an orphaned file is a housekeeping problem, an orphaned row is a listing rendering a broken image.
+
+**Deleting the lead image promotes the next one** in the gallery — relocated as well as re-flagged — so a listing that still holds photographs does not fall back to showing none. Remove the last one and `thumbnail` becomes `null` and `gallery` empty, which is the honest answer.
+
+Same authorisation as uploading: the listing's manager, or an administrator. An image belonging to another listing answers `404`.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `property_id` | string (uuid) | yes | Property identifier. |
+| `image_id` | string (uuid) | yes | Property-image identifier. |
+
+**Responses**
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| `200` | [`ClearedResponse`](#schema-clearedresponse) | Image deleted |
+| `401` | [`ErrorResponse`](#schema-errorresponse) | Not authenticated |
+| `403` | [`ErrorResponse`](#schema-errorresponse) | You do not manage this property |
+| `404` | [`ErrorResponse`](#schema-errorresponse) | Property or image not found |
+| `422` | [`ErrorResponse`](#schema-errorresponse) | Validation Error |
+
+**Example response** (`200`)
+
+```json
+{
+  "success": true,
+  "message": "Property image deleted.",
+  "data": {
+    "deleted": 1
+  },
+  "meta": {
+    "request_id": "0f7b1d2a-6f0c-4a1e-9f6f-2f5a3c0b7a11"
+  }
+}
+```
+
+#### `GET /media/{storage_key}`
+
+**Fetch a stored file**
+
+Authentication: none
+
+Serves an uploaded file straight from the media store — a property photograph, an avatar, a chat attachment. This is **not** under `/api/v1`: it is a static mount, and the path is exactly the `storage_key` the upload returned.
+
+```
+GET /media/properties/6f1a2b3c-.../primary/9c3d8b7a.jpg
+```
+
+Answers `404` for a key that does not exist, including one that has been deleted. A key that tries to climb out of the media root is refused rather than resolved.
+
+Under a different storage backend — S3, Cloudinary — the `url` field points at that provider instead and this mount is unused; that is why a client should render `url` as given rather than composing it from `storage_key` itself.
 
 #### `POST /api/v1/properties/{property_id}/contact`
 
@@ -10364,11 +10671,43 @@ A listing in full.
 | `amenities` | object | no | Utility and amenity flags. |
 | `latitude` | string \| null | no | Latitude in decimal degrees. |
 | `longitude` | string \| null | no | Longitude in decimal degrees. |
-| `thumbnail` | string \| null | no | URL of the lead image. |
-| `gallery` | array of string | no | URLs of the other images. |
+| `thumbnail` | string \| null | no | URL of the lead photograph, or `null` when the listing has none yet. Derived from the property's images — the one marked primary. |
+| `gallery` | array of string | no | URLs of the remaining photographs, in gallery order. Empty until images are uploaded. |
+| `images` | array of [`PropertyImageResponse`](#schema-propertyimageresponse) | no | The same photographs in full, carrying the identifiers needed to reorder or delete one. `thumbnail` and `gallery` are the URL-only view of this list. |
 | `nearby_landmarks` | array of string | no | Notable places around the property. |
 | `owner_name` | string \| null | no | Owner or listing agent. |
 | `owner_phone` | string \| null | no | Contact number. |
+
+### Schema: PropertyImageResponse
+
+One photograph attached to a listing.
+
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string (uuid) | yes | Primary identifier of the resource. |
+| `created_at` | string (date-time) | yes | Creation time in UTC. |
+| `updated_at` | string (date-time) | yes | Last modification time in UTC. |
+| `property_id` | string (uuid) | yes | Listing the photograph belongs to. |
+| `url` | string | yes | Where the photograph is served from. |
+| `storage_key` | string | yes | Backend-agnostic key the file is stored under. Persist this rather than `url`: a change of storage backend invalidates a URL but not a key. |
+| `is_primary` | boolean | yes | Whether this is the listing's lead image. |
+| `sort_order` | integer | yes | Position within the gallery; lower sorts first. |
+| `content_type` | string | yes | Format identified from the file's bytes. |
+| `size_bytes` | integer | yes | Size of the stored file. |
+| `original_filename` | string \| null | no | Name the uploaded file had, kept for display. |
+| `alt_text` | string \| null | no | Short description of what the photograph shows. |
+
+### Schema: PropertyImageUpdate
+
+Changes accepted against an existing photograph. At least one field must be supplied; an empty body is a `422`.
+
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `is_primary` | boolean \| null | no | Promote this photograph to the lead image, demoting whichever held the slot. The file is relocated to match. |
+| `sort_order` | integer \| null | no | New position within the gallery. min `0` |
+| `alt_text` | string \| null | no | Replacement description of what the photograph shows. max length `255` |
 
 ### Schema: PropertyStatus
 
@@ -11369,6 +11708,7 @@ One provider per deployment — there is no fallback chain.
 | Variable | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `FRONTEND_URL` | string | `http://localhost:3000` | Base URL of the web client. Used to build the links mailed for a password reset and an email confirmation, so it must be the address a user's browser can actually reach — not the API's own origin. |
+| `PUBLIC_BASE_URL` | string | `http://localhost:8000` | Public origin of this API. A stored file's URL is relative, which is what a browser on the same origin wants; a mail client cannot resolve one, so a media path embedded in an email is made absolute against this. |
 
 ### Outbound HTTP defaults
 

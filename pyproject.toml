@@ -6,7 +6,11 @@ readme = "README.md"
 requires-python = ">=3.13"
 license = { text = "Proprietary" }
 dependencies = [
-    "fastapi>=0.141.0",
+    # The ``standard`` extra pulls in ``fastapi-cli``, which provides the
+    # ``fastapi`` command. Deployment platforms — FastAPI Cloud among them —
+    # start the app with ``fastapi run`` rather than invoking uvicorn
+    # themselves, and plain ``fastapi`` ships a stub that refuses to run.
+    "fastapi[standard]>=0.141.0",
     "uvicorn[standard]>=0.37.0",
     "pydantic>=2.11.0",
     "pydantic-settings>=2.10.0",

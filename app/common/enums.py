@@ -512,6 +512,7 @@ class UploadKind(StrEnum):
     AVATAR = "avatar"
     ATTACHMENT = "attachment"
     GENERATED_IMAGE = "generated_image"
+    PROPERTY_IMAGE = "property_image"
     TEMPORARY = "temporary"
 
 

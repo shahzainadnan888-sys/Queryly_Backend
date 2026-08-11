@@ -7,14 +7,15 @@ cached :class:`Settings` singleton.
 
 from __future__ import annotations
 
+import json
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Final, Self
+from typing import Annotated, Any, Final, Self
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import AliasChoices, Field, computed_field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from app import __version__
 from app.core.constants import SLOW_REQUEST_THRESHOLD_MS
@@ -65,6 +66,12 @@ class Settings(BaseSettings):
     APP_ENV: AppEnv = AppEnv.DEVELOPMENT
     APP_VERSION: str = __version__
     DEBUG: bool = False
+    #: Serve ``/docs``, ``/redoc`` and ``/openapi.json``. Unset means "decide
+    #: from the environment", which is off in production and on elsewhere; set
+    #: it to override that either way. Kept separate from :attr:`DEBUG` because
+    #: publishing an API reference and returning tracebacks to clients are
+    #: different decisions, and only one of them is ever safe in production.
+    DOCS_ENABLED: bool | None = None
     API_V1_PREFIX: str = "/api/v1"
     # Containers publish on every interface; the network boundary is the
     # orchestrator's job, not the process's.
@@ -85,9 +92,15 @@ class Settings(BaseSettings):
     #: Leeway, in seconds, tolerated when validating ``exp``/``nbf``.
     JWT_LEEWAY_SECONDS: int = Field(default=10, ge=0)
 
-    CORS_ORIGINS: list[str] = Field(default_factory=lambda: ["*"])
+    # ``NoDecode`` on both lists, so the validator below sees the raw string.
+    # Without it pydantic-settings JSON-decodes a list field straight from the
+    # environment and raises before any validator runs — which made the
+    # comma-separated form these are documented to accept fail outright, but
+    # only when the value arrived as a real environment variable rather than
+    # from the default. That is precisely the deployed case.
+    CORS_ORIGINS: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["*"])
     CORS_ALLOW_CREDENTIALS: bool = True
-    ALLOWED_HOSTS: list[str] = Field(default_factory=lambda: ["*"])
+    ALLOWED_HOSTS: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["*"])
 
     # ------------------------------------------------------------------
     # Database
@@ -288,6 +301,13 @@ class Settings(BaseSettings):
     #: user's browser can actually reach — not the API's own origin.
     FRONTEND_URL: str = "http://localhost:3000"
 
+    #: Public base URL of this API, used to absolutise a stored file's path
+    #: where a relative one would not resolve — an ``<img>`` in an email is
+    #: read by a mail client that has no notion of this server's origin. Only
+    #: needed while files are served from the local media mount; an object
+    #: store returns absolute URLs of its own.
+    PUBLIC_BASE_URL: str = "http://localhost:8000"
+
     # ------------------------------------------------------------------
     # Outbound HTTP defaults
     #
@@ -393,13 +413,24 @@ class Settings(BaseSettings):
     @field_validator("CORS_ORIGINS", "ALLOWED_HOSTS", mode="before")
     @classmethod
     def _split_csv(cls, value: Any) -> Any:
-        """Accept either a JSON array or a comma-separated string."""
+        """Accept either a JSON array or a comma-separated string.
+
+        Both forms are parsed here rather than left to pydantic-settings: the
+        fields are marked ``NoDecode`` so that a comma-separated value — the
+        form the example environment file documents — reaches this validator
+        instead of failing an upstream JSON decode.
+        """
         if isinstance(value, str):
             stripped = value.strip()
             if not stripped:
                 return []
             if stripped.startswith("["):
-                return stripped
+                try:
+                    return json.loads(stripped)
+                except json.JSONDecodeError as error:
+                    raise ValueError(
+                        f"expected a JSON array or a comma-separated list: {error}"
+                    ) from error
             return [item.strip() for item in stripped.split(",") if item.strip()]
         return value
 
@@ -434,7 +465,7 @@ class Settings(BaseSettings):
         prefix = value if value.startswith("/") else f"/{value}"
         return prefix.rstrip("/")
 
-    @field_validator("FRONTEND_URL")
+    @field_validator("FRONTEND_URL", "PUBLIC_BASE_URL")
     @classmethod
     def _normalise_frontend_url(cls, value: str) -> str:
         """Strip a trailing slash so links can be built by concatenation."""
@@ -634,21 +665,38 @@ class Settings(BaseSettings):
 
     @computed_field  # type: ignore[prop-decorator]
     @property
+    def docs_enabled(self) -> bool:
+        """Whether the interactive documentation is served.
+
+        Off in production and on everywhere else, unless ``DOCS_ENABLED`` says
+        otherwise. Publishing the full API surface is a decision worth making
+        deliberately rather than inheriting, so the default stays closed; a
+        deployment that wants Swagger — to hand a frontend team a live
+        reference, say — opts in with one variable and can withdraw it just as
+        cheaply. Nothing about authentication or authorisation changes either
+        way: the documentation describes the API, it does not open it.
+        """
+        if self.DOCS_ENABLED is not None:
+            return self.DOCS_ENABLED
+        return not self.is_production
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
     def docs_url(self) -> str | None:
-        """Swagger UI path, disabled outside of non-production environments."""
-        return None if self.is_production else "/docs"
+        """Swagger UI path, or ``None`` when documentation is not served."""
+        return "/docs" if self.docs_enabled else None
 
     @computed_field  # type: ignore[prop-decorator]
     @property
     def redoc_url(self) -> str | None:
-        """ReDoc path, disabled outside of non-production environments."""
-        return None if self.is_production else "/redoc"
+        """ReDoc path, or ``None`` when documentation is not served."""
+        return "/redoc" if self.docs_enabled else None
 
     @computed_field  # type: ignore[prop-decorator]
     @property
     def openapi_url(self) -> str | None:
-        """OpenAPI schema path, disabled outside non-production environments."""
-        return None if self.is_production else "/openapi.json"
+        """OpenAPI schema path, or ``None`` when documentation is not served."""
+        return "/openapi.json" if self.docs_enabled else None
 
 
 @lru_cache(maxsize=1)

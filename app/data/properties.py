@@ -81,8 +81,6 @@ class PropertySeed:
     furnished: FurnishingStatus
     latitude: float
     longitude: float
-    thumbnail: str
-    gallery: tuple[str, ...]
     nearby_landmarks: tuple[str, ...]
     amenities: dict[str, Any] = field(default_factory=dict)
     owner_name: str | None = None
@@ -503,27 +501,14 @@ _AGENTS: Final[tuple[tuple[str, str], ...]] = (
 #: and ranking to be exercised meaningfully.
 _PER_NEIGHBOURHOOD: Final[int] = 6
 
-#: Deterministic placeholder imagery. The identifier is derived from the
-#: listing's position in the catalogue, so a given property always renders the
-#: same picture.
-_IMAGE_URL: Final[str] = "https://picsum.photos/seed/queryly-{token}/{width}/{height}"
-_THUMBNAIL_SIZE: Final[tuple[int, int]] = (800, 600)
-_GALLERY_SIZE: Final[tuple[int, int]] = (1280, 960)
-_GALLERY_IMAGES: Final[int] = 4
-
-
-def _image(token: str, size: tuple[int, int]) -> str:
-    """Return a stable placeholder image URL.
-
-    Args:
-        token: Identifier making the image deterministic per listing.
-        size: Width and height in pixels.
-
-    Returns:
-        The image URL.
-    """
-    width, height = size
-    return _IMAGE_URL.format(token=token, width=width, height=height)
+# A seeded listing carries **no imagery**. The generator can invent a plausible
+# price for a plausible address, because both are made up and say so; it cannot
+# invent a photograph of a building that does not exist, and a stand-in pulled
+# from a random-image service is a picture of somewhere real that has nothing to
+# do with the listing it illustrates. Photographs arrive by upload, against a
+# specific property, from whoever is entitled to publish them — see
+# ``POST /properties/{id}/images``. Until then ``thumbnail`` is ``null`` and
+# ``gallery`` is empty, and the client shows its own labelled artwork.
 
 
 def _weighted[T](rng: random.Random, weights: tuple[tuple[T, int], ...]) -> T:
@@ -548,7 +533,6 @@ def _round_to(value: float, multiple: int) -> int:
 def _build(
     rng: random.Random,
     *,
-    index: int,
     city: City,
     neighbourhood: Neighbourhood,
     template: _Template,
@@ -557,7 +541,6 @@ def _build(
 
     Args:
         rng: Seeded generator driving every choice.
-        index: Position in the catalogue, used to make imagery deterministic.
         city: City the listing sits in.
         neighbourhood: Area within the city.
         template: The kind of listing to produce.
@@ -592,7 +575,6 @@ def _build(
         landmark=landmark,
     )
     agent_name, agent_phone = rng.choice(_AGENTS)
-    token = f"{index:04d}"
 
     return PropertySeed(
         title=title,
@@ -618,8 +600,6 @@ def _build(
         # stack on a single pin. Roughly ±1 km.
         latitude=round(neighbourhood.latitude + rng.uniform(-0.009, 0.009), 6),
         longitude=round(neighbourhood.longitude + rng.uniform(-0.009, 0.009), 6),
-        thumbnail=_image(token, _THUMBNAIL_SIZE),
-        gallery=tuple(_image(f"{token}-{n}", _GALLERY_SIZE) for n in range(1, _GALLERY_IMAGES + 1)),
         nearby_landmarks=neighbourhood.landmarks,
         amenities=dict(template.amenities),
         owner_name=agent_name,
@@ -655,7 +635,6 @@ def property_seeds() -> tuple[PropertySeed, ...]:
                 seeds.append(
                     _build(
                         rng,
-                        index=index,
                         city=city,
                         neighbourhood=neighbourhood,
                         template=template,

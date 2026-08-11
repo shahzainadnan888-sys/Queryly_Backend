@@ -30,6 +30,7 @@ from sqlalchemy import select, update
 
 from app.common.enums import EmailType, ListingType, PropertyStatus
 from app.core.config import Settings
+from app.core.storage import absolute_url
 from app.models.property import Property
 from app.models.user import User
 from app.models.user_settings import UserSettings
@@ -319,7 +320,9 @@ class ReengagementService(BaseService):
             "price": f"{listing.currency} {listing.price:,.0f}{suffix}",
             "meta": rooms,
             "url": f"{self.settings.FRONTEND_URL}/properties/{listing.id}",
-            "thumbnail": listing.thumbnail,
+            # Absolute: a mail client reading the <img> is not on this origin
+            # and cannot resolve the relative path a browser would.
+            "thumbnail": absolute_url(listing.thumbnail, self.settings),
         }
 
 

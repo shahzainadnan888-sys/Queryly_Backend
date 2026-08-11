@@ -138,6 +138,12 @@ class PropertyService(BaseService):
         alone, so running this on every boot — which is exactly what a
         development environment wants — does not multiply the listings.
 
+        **Seeded listings carry no photographs.** A generated price for a
+        generated address is honest about being generated; a photograph of a
+        real building attached to a listing that does not exist is not. Imagery
+        arrives by upload against a specific property, so a seeded listing
+        answers ``thumbnail: null`` and ``gallery: []`` until one does.
+
         Args:
             force: Replace the existing catalogue instead of skipping. Deletes
                 every listing first, and with them any viewing that references
@@ -175,8 +181,6 @@ class PropertyService(BaseService):
                 "furnished": seed.furnished,
                 "latitude": seed.latitude,
                 "longitude": seed.longitude,
-                "thumbnail": seed.thumbnail,
-                "gallery": list(seed.gallery),
                 "nearby_landmarks": list(seed.nearby_landmarks),
                 "amenities": seed.amenities,
                 "owner_name": seed.owner_name,

@@ -77,8 +77,33 @@ class TestSettingsParsing:
 
         assert config.APP_ENV is AppEnv.PRODUCTION
         assert config.is_production is True
+        assert config.docs_enabled is False
         assert config.docs_url is None
+        assert config.redoc_url is None
         assert config.openapi_url is None
+
+    def test_production_can_opt_into_documentation(self) -> None:
+        """A deployment may publish its reference without changing anything else."""
+        config = _settings(APP_ENV="production", SECRET_KEY=_STRONG_KEY, DOCS_ENABLED=True)
+
+        assert config.is_production is True
+        assert config.docs_enabled is True
+        assert config.docs_url == "/docs"
+        assert config.redoc_url == "/redoc"
+        assert config.openapi_url == "/openapi.json"
+
+    def test_documentation_can_be_switched_off_outside_production(self) -> None:
+        config = _settings(APP_ENV="development", DOCS_ENABLED=False)
+
+        assert config.is_production is False
+        assert config.docs_enabled is False
+        assert config.docs_url is None
+
+    def test_documentation_defaults_to_on_outside_production(self) -> None:
+        config = _settings(APP_ENV="development")
+
+        assert config.docs_enabled is True
+        assert config.docs_url == "/docs"
 
     def test_short_secret_key_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="SECRET_KEY"):

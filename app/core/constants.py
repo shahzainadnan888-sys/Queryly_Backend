@@ -587,6 +587,8 @@ class ErrorCode(StrEnum):
     # Real estate and customer support
     PROPERTY_NOT_FOUND = "property_not_found"
     PROPERTY_UNAVAILABLE = "property_unavailable"
+    PROPERTY_IMAGE_NOT_FOUND = "property_image_not_found"
+    PROPERTY_IMAGE_LIMIT_REACHED = "property_image_limit_reached"
     VISIT_NOT_FOUND = "visit_not_found"
     VISIT_ALREADY_BOOKED = "visit_already_booked"
     INVALID_VISIT_SLOT = "invalid_visit_slot"
@@ -691,6 +693,34 @@ RECENT_ACTIVITY_LIMIT: Final[int] = 20
 ATTACHMENT_FOLDER: Final[str] = "attachments"
 GENERATED_IMAGE_FOLDER: Final[str] = "generated-images"
 TEMPORARY_FOLDER: Final[str] = "temporary"
+PROPERTY_IMAGE_FOLDER: Final[str] = "properties"
+
+#: Sub-folders a property's photographs are filed under, below
+#: ``properties/{property_id}/``. The folder records the image's *role*, so a
+#: promotion moves the file as well as flipping the flag and the layout never
+#: contradicts the database.
+PROPERTY_PRIMARY_SUBFOLDER: Final[str] = "primary"
+PROPERTY_GALLERY_SUBFOLDER: Final[str] = "gallery"
+
+#: Formats accepted as a property photograph. The same narrow set as an avatar:
+#: these are photographs re-displayed in a listing card, so an animated GIF has
+#: nothing to offer and a format nothing decodes has no business being served.
+ALLOWED_PROPERTY_IMAGE_TYPES: Final[dict[str, str]] = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+}
+
+#: Largest photograph accepted for a listing. Wider than the platform default
+#: because an estate-agent photograph is a large JPEG and rejecting it would
+#: push people to re-encode by hand.
+MAX_PROPERTY_IMAGE_SIZE_BYTES: Final[int] = 10 * 1024 * 1024
+#: Most photographs one listing may hold, primary included.
+MAX_PROPERTY_IMAGES: Final[int] = 30
+#: Longest storage key retained for a property photograph.
+STORAGE_KEY_MAX_LENGTH: Final[int] = 512
+#: Longest alternative text accepted for a property photograph.
+PROPERTY_IMAGE_ALT_MAX_LENGTH: Final[int] = 255
 
 #: Image formats accepted as a chat attachment. Wider than the avatar set: an
 #: avatar is re-encoded and displayed in a fixed frame, an attachment is not.

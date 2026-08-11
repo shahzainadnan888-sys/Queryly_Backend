@@ -27,6 +27,7 @@ from app.repositories.platform_repository import (
     GeneratedImageRepository,
     UserSettingsRepository,
 )
+from app.repositories.property_image_repository import PropertyImageRepository
 from app.repositories.property_repository import PropertyRepository
 from app.repositories.search_history_repository import SearchHistoryRepository
 from app.repositories.support_repository import (
@@ -55,6 +56,7 @@ __all__ = [
     "NotificationRepository",
     "OneTimeCodeRepository",
     "PasswordResetRepository",
+    "PropertyImageRepository",
     "PropertyRepository",
     "RefreshTokenRepository",
     "RefundRepository",

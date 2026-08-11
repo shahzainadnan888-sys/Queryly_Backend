@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Any, Self
 from uuid import UUID
 
-from pydantic import Field, model_validator
+from pydantic import AliasChoices, Field, model_validator
 
 from app.common.enums import (
     FurnishingStatus,
@@ -22,9 +22,81 @@ from app.core.constants import (
     MAX_BATHROOMS,
     MAX_BEDROOMS,
     MAX_RECOMMENDATION_LIMIT,
+    PROPERTY_IMAGE_ALT_MAX_LENGTH,
     SUPPORT_TEXT_MAX_LENGTH,
 )
 from app.schemas.common import BaseSchema, EntitySchema
+
+
+class PropertyImageResponse(EntitySchema):
+    """One photograph attached to a listing."""
+
+    model_config = BaseSchema.model_config | {
+        "json_schema_extra": {
+            "example": {
+                "id": "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed",
+                "property_id": "6f1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8",
+                "url": (
+                    "/media/properties/6f1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8/primary/9c3d8b7a.jpg"
+                ),
+                "is_primary": True,
+                "sort_order": 0,
+                "content_type": "image/jpeg",
+                "size_bytes": 284_913,
+            }
+        }
+    }
+
+    property_id: UUID = Field(description="Listing the photograph belongs to.")
+    url: str = Field(description="Where the photograph is served from.")
+    storage_key: str = Field(
+        description=(
+            "Backend-agnostic key the file is stored under. Persist this "
+            "rather than `url`: a change of storage backend invalidates a URL "
+            "but not a key."
+        )
+    )
+    is_primary: bool = Field(description="Whether this is the listing's lead image.")
+    sort_order: int = Field(description="Position within the gallery; lower sorts first.")
+    content_type: str = Field(description="Format identified from the file's bytes.")
+    size_bytes: int = Field(description="Size of the stored file.")
+    original_filename: str | None = Field(
+        default=None, description="Name the uploaded file had, kept for display."
+    )
+    alt_text: str | None = Field(
+        default=None, description="Short description of what the photograph shows."
+    )
+
+
+class PropertyImageUpdate(BaseSchema):
+    """Changes accepted against an existing photograph."""
+
+    model_config = BaseSchema.model_config | {
+        "json_schema_extra": {"example": {"is_primary": True}}
+    }
+
+    is_primary: bool | None = Field(
+        default=None,
+        description=(
+            "Promote this photograph to the lead image, demoting whichever "
+            "held the slot. The file is relocated to match."
+        ),
+    )
+    sort_order: int | None = Field(
+        default=None, ge=0, description="New position within the gallery."
+    )
+    alt_text: str | None = Field(
+        default=None,
+        max_length=PROPERTY_IMAGE_ALT_MAX_LENGTH,
+        description="Replacement description of what the photograph shows.",
+    )
+
+    @model_validator(mode="after")
+    def _require_a_change(self) -> Self:
+        """Reject a request that asks for nothing."""
+        if self.is_primary is None and self.sort_order is None and self.alt_text is None:
+            raise ValueError("supply at least one of is_primary, sort_order or alt_text")
+        return self
 
 
 class PropertySummary(BaseSchema):
@@ -87,8 +159,30 @@ class PropertyResponse(EntitySchema):
     )
     latitude: Decimal | None = Field(default=None, description="Latitude in decimal degrees.")
     longitude: Decimal | None = Field(default=None, description="Longitude in decimal degrees.")
-    thumbnail: str | None = Field(default=None, description="URL of the lead image.")
-    gallery: list[str] = Field(default_factory=list, description="URLs of the other images.")
+    thumbnail: str | None = Field(
+        default=None,
+        description=(
+            "URL of the lead photograph, or `null` when the listing has none "
+            "yet. Derived from the property's images — the one marked primary."
+        ),
+    )
+    gallery: list[str] = Field(
+        default_factory=list,
+        description=(
+            "URLs of the remaining photographs, in gallery order. Empty until images are uploaded."
+        ),
+    )
+    images: list[PropertyImageResponse] = Field(
+        default_factory=list,
+        # Read from the model's ordered view so a listing serialised in the
+        # same transaction as an upload still comes back in display order.
+        validation_alias=AliasChoices("ordered_images", "images"),
+        description=(
+            "The same photographs in full, carrying the identifiers needed to "
+            "reorder or delete one. `thumbnail` and `gallery` are the URL-only "
+            "view of this list."
+        ),
+    )
     nearby_landmarks: list[str] = Field(
         default_factory=list, description="Notable places around the property."
     )
@@ -314,6 +408,8 @@ class VisitResponse(EntitySchema):
 __all__ = [
     "PropertyFacets",
     "PropertyFilters",
+    "PropertyImageResponse",
+    "PropertyImageUpdate",
     "PropertyRecommendation",
     "PropertyResponse",
     "PropertySummary",

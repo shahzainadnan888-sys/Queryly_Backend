@@ -446,6 +446,26 @@ class PropertyUnavailableError(ConflictError):
     message = "This property is no longer available."
 
 
+class PropertyImageNotFoundError(NotFoundError):
+    """The photograph does not exist, or belongs to another property.
+
+    An image identifier that is real but filed under a different listing is
+    answered the same way as one that does not exist: the alternative confirms
+    which identifiers are live, and a photograph is addressed *through* its
+    property precisely so that one listing cannot reach into another's media.
+    """
+
+    error_code = ErrorCode.PROPERTY_IMAGE_NOT_FOUND
+    message = "The requested property image was not found."
+
+
+class PropertyImageLimitError(ConflictError):
+    """The listing already holds as many photographs as it may."""
+
+    error_code = ErrorCode.PROPERTY_IMAGE_LIMIT_REACHED
+    message = "This property already holds the maximum number of images."
+
+
 class VisitNotFoundError(NotFoundError):
     """The viewing does not exist, or belongs to another account."""
 
@@ -762,6 +782,8 @@ __all__ = [
     "NotificationNotFoundError",
     "PlacesError",
     "PlacesTimeoutError",
+    "PropertyImageLimitError",
+    "PropertyImageNotFoundError",
     "PropertyNotFoundError",
     "PropertyUnavailableError",
     "QuerylyError",

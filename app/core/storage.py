@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Protocol, runtime_checkable
 
 from app.core.config import Settings, settings
@@ -40,6 +40,50 @@ class StoredFile:
     content_type: str
 
 
+def public_url(key: str | None, config: Settings | None = None) -> str | None:
+    """Return the URL a storage key is served from.
+
+    Deriving a URL is pure string work, so it is available as a function as
+    well as through a backend: a model that holds a key can render its URL
+    without a storage instance — and therefore without touching the
+    filesystem — which is what lets ``Property.thumbnail`` stay a plain
+    attribute read.
+
+    Args:
+        key: Storage key, or ``None``.
+        config: Settings instance. Defaults to the global singleton.
+
+    Returns:
+        The public URL, or ``None`` when there is no key.
+    """
+    if not key:
+        return None
+    prefix = (config or settings).MEDIA_URL_PREFIX
+    return f"{prefix}/{key.lstrip('/')}"
+
+
+def absolute_url(url: str | None, config: Settings | None = None) -> str | None:
+    """Return ``url`` made absolute against this deployment's public origin.
+
+    A media path is relative because that is what a browser on the same origin
+    wants. A mail client is not on the same origin and has no way to resolve
+    one, so anything embedded in an email has to go through here. A URL that is
+    already absolute — as an object store's would be — is returned unchanged.
+
+    Args:
+        url: Relative or absolute URL, or ``None``.
+        config: Settings instance. Defaults to the global singleton.
+
+    Returns:
+        An absolute URL, or ``None`` when there was nothing to absolutise.
+    """
+    if not url:
+        return None
+    if url.startswith(("http://", "https://")):
+        return url
+    return f"{(config or settings).PUBLIC_BASE_URL}/{url.lstrip('/')}"
+
+
 @runtime_checkable
 class FileStorage(Protocol):
     """Where uploaded files live."""
@@ -52,6 +96,10 @@ class FileStorage(Protocol):
 
     async def delete(self, key: str) -> bool:
         """Remove a stored file, returning whether anything was removed."""
+        ...
+
+    async def move(self, key: str, *, folder: str) -> str | None:
+        """Re-file a stored object under ``folder``, returning its new key."""
         ...
 
     def url_for(self, key: str | None) -> str | None:
@@ -130,6 +178,42 @@ class LocalFileStorage:
         log.info("Deleted stored file {}", key)
         return True
 
+    async def move(self, key: str, *, folder: str) -> str | None:
+        """Re-file a stored object under a different folder.
+
+        The basename is kept, so the object's identity survives the move and
+        only the folder — which is what records the file's *role* — changes. A
+        local move is a rename; an object store would copy and delete.
+
+        Args:
+            key: Key returned by :meth:`save`.
+            folder: Logical folder to move the object into.
+
+        Returns:
+            The new key, or ``None`` when the source does not exist or either
+            key would escape the media root.
+        """
+        if not key:
+            return None
+        destination_key = f"{folder.strip('/')}/{PurePosixPath(key).name}"
+        if destination_key == key:
+            return key
+
+        try:
+            source = self._resolve(key)
+            destination = self._resolve(destination_key)
+        except QuerylyError:
+            log.warning("Refused to move a key pointing outside the media root: {}", key)
+            return None
+
+        if not source.is_file():
+            return None
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        source.replace(destination)
+
+        log.info("Moved stored file {} to {}", key, destination_key)
+        return destination_key
+
     def url_for(self, key: str | None) -> str | None:
         """Return the public URL for a key.
 
@@ -139,9 +223,7 @@ class LocalFileStorage:
         Returns:
             The URL the file is served from, or ``None`` when no key is set.
         """
-        if not key:
-            return None
-        return f"{self._settings.MEDIA_URL_PREFIX}/{key.lstrip('/')}"
+        return public_url(key, self._settings)
 
     def _resolve(self, key: str) -> Path:
         """Return the filesystem path for a key, refusing directory traversal.
@@ -176,4 +258,11 @@ def get_storage(config: Settings | None = None) -> FileStorage:
     return LocalFileStorage(config)
 
 
-__all__ = ["FileStorage", "LocalFileStorage", "StoredFile", "get_storage"]
+__all__ = [
+    "FileStorage",
+    "LocalFileStorage",
+    "StoredFile",
+    "absolute_url",
+    "get_storage",
+    "public_url",
+]

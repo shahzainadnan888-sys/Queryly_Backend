@@ -57,6 +57,7 @@ from app.repositories.platform_repository import (
     GeneratedImageRepository,
     UserSettingsRepository,
 )
+from app.repositories.property_image_repository import PropertyImageRepository
 from app.repositories.property_repository import PropertyRepository
 from app.repositories.search_history_repository import SearchHistoryRepository
 from app.repositories.support_repository import (
@@ -96,6 +97,7 @@ from app.services.notification_service import NotificationService
 from app.services.overpass_service import OverpassService, get_overpass_service
 from app.services.place_intent_service import PlaceIntentService
 from app.services.prompts import SystemPromptBuilder, get_prompt_builder
+from app.services.property_image_service import PropertyImageService
 from app.services.property_service import PropertyService
 from app.services.recommendation_service import RecommendationService
 from app.services.reengagement_service import ReengagementService
@@ -320,6 +322,7 @@ LocationCacheRepositoryDep = Annotated[
 """Request-scoped geocoding cache repository."""
 
 get_property_repository = repository_provider(PropertyRepository)
+get_property_image_repository = repository_provider(PropertyImageRepository)
 get_visit_repository = repository_provider(VisitRepository)
 get_ticket_repository = repository_provider(SupportTicketRepository)
 get_complaint_repository = repository_provider(ComplaintRepository)
@@ -336,6 +339,11 @@ get_password_reset_repository = repository_provider(PasswordResetRepository)
 
 PropertyRepositoryDep = Annotated[PropertyRepository, Depends(get_property_repository)]
 """Request-scoped property repository."""
+
+PropertyImageRepositoryDep = Annotated[
+    PropertyImageRepository, Depends(get_property_image_repository)
+]
+"""Request-scoped property-photograph repository."""
 
 VisitRepositoryDep = Annotated[VisitRepository, Depends(get_visit_repository)]
 """Request-scoped viewing repository."""
@@ -1032,6 +1040,22 @@ def get_upload_service(storage: FileStorageDep, config: SettingsDep) -> UploadSe
 
 UploadServiceDep = Annotated[UploadService, Depends(get_upload_service)]
 """Validates uploads by their bytes and writes them to storage."""
+
+
+# Defined here rather than beside the other real-estate providers because it
+# depends on the upload service, which is built above.
+def get_property_image_service(
+    images: PropertyImageRepositoryDep,
+    properties: PropertyRepositoryDep,
+    uploads: UploadServiceDep,
+    config: SettingsDep,
+) -> PropertyImageService:
+    """Build the property-photograph service for the current request."""
+    return PropertyImageService(images, properties, uploads, config=config)
+
+
+PropertyImageServiceDep = Annotated[PropertyImageService, Depends(get_property_image_service)]
+"""Uploads, orders and removes the photographs of a listing."""
 
 
 def get_image_provider_registry(config: SettingsDep) -> ImageProviderRegistry:

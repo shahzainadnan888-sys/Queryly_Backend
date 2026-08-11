@@ -161,7 +161,7 @@ class TestStorageFactory:
         assert isinstance(get_storage(get_settings()), LocalFileStorage)
 
     def test_a_custom_backend_satisfies_the_protocol(self) -> None:
-        """Any object with the three methods can replace the local backend."""
+        """Any object with the four methods can replace the local backend."""
 
         class InMemoryStorage:
             """Minimal stand-in for S3 or Cloudinary."""
@@ -178,6 +178,10 @@ class TestStorageFactory:
 
             async def delete(self, key: str) -> bool:
                 return True
+
+            async def move(self, key: str, *, folder: str) -> str | None:
+                # An object store copies and deletes; a local backend renames.
+                return f"{folder}/{key.rsplit('/', 1)[-1]}"
 
             def url_for(self, key: str | None) -> str | None:
                 return f"https://cdn.example/{key}" if key else None

@@ -27,6 +27,7 @@ from app.models.mixins import (
 from app.models.notification import Notification
 from app.models.otp import OneTimeCode
 from app.models.property import Property
+from app.models.property_image import PropertyImage
 from app.models.search_history import SearchHistory
 from app.models.support import Complaint, RefundRequest, SupportTicket
 from app.models.ticket_reply import TicketReply
@@ -52,6 +53,7 @@ __all__ = [
     "OneTimeCode",
     "PasswordResetToken",
     "Property",
+    "PropertyImage",
     "PropertyVisit",
     "RefreshToken",
     "RefundRequest",
